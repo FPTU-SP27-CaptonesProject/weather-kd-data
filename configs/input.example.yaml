@@ -1,0 +1,10 @@
+# Input lock of Module 1.  Copy to configs/input.local.yaml (git-ignored), fill every value, then:
+#   ./scripts/preflight.sh --input-lock configs/input.local.yaml
+#   ./scripts/run_real.sh  --input-lock configs/input.local.yaml
+# Module 1 has no upstream handoff: it pins the raw dataset, the depth model and the protocol commit.
+set:
+  data.revision: "<40-hex commit of doancuavahk/weather-kd-bdd100k-acdc>"          # Hub repo page -> History
+  depth.model_revision: "<40-hex commit of depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf>"
+  release.protocol_commit: "<40-hex commit of weather-kd-experiments containing configs/protocol-v4.yaml>"
+  # output.repo_id: doancuavahk/weather-kd-bdd100k-acdc-processed                 # processed repo (write)
+  # acdc_fog_test.enabled: false                                                   # optional ACDC fog evaluation set

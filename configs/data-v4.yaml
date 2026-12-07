@@ -1,0 +1,161 @@
+# Module 1 — data-v4 release configuration (protocol weather-kd-protocol-v4).
+# Every value that changes the content of the release is hashed into release.json (config_sha256).
+seed: 2027
+
+release:
+  name: data-v4
+  version: v4
+  is_fixture: false
+  protocol: weather-kd-protocol-v4
+  # Commit of weather-kd-experiments that contains configs/protocol-v4.yaml (commit it first).
+  protocol_commit: "<protocol-v4-commit-sha>"
+
+data:                                  # raw input: read-only
+  repo_id: doancuavahk/weather-kd-bdd100k-acdc
+  revision: "<raw-commit-sha>"         # pin it (repo page -> History)
+  local_dir: null                      # or a local mirror holding the raw files below
+  allow_unpinned: false
+
+output:                                # processed output: write-only
+  repo_id: doancuavahk/weather-kd-bdd100k-acdc-processed
+  path: work/processed_mirror          # release written to <path>/releases/data-v4
+  tag: data-v4                         # Hub tag created on the upload commit
+
+# BDD metadata (weather / scene / timeofday) and detection boxes (labels[].category + labels[].box2d) both come
+# from the two BDD image-label JSON files.  No separate detection archive is required.
+raw_files:
+  bdd_images_zip: bdd100k_images_100k.zip
+  bdd_labels_train: bdd100k_labels_images_train.json
+  bdd_labels_val: bdd100k_labels_images_val.json
+  # Optional, evaluation-only ACDC fog input (acdc_fog_test).  Read only when acdc_fog_test.enabled is true.
+  # acdc_images_zip: rgb_anon_trainvaltest.zip
+  # acdc_annotations_zip: <ACDC detection GT zip>
+
+acdc_fog_test:
+  enabled: false                       # set true AND add the two acdc_* raw_files to build acdc_fog_test
+  annotation_members: null             # null = every */fog/*.json in the annotation zip
+
+splits:
+  val_fraction: 0.10                   # of the official BDD train split, grouped by source video
+  salt: wkd-split-v1
+
+# Strict role partition of every train/val source (salted hash of the source id; fractions normalised per rule).
+# Teacher and student pools are source-disjoint per condition; clear sources are split before synthesis.
+source_partition:
+  salt: wkd-partition-v4
+  rules:
+    - weather: [clear]
+      pools: {benign_teacher_source: 0.25, benign_student_source: 0.35,
+              clear_fog_teacher_source: 0.15, clear_fog_student_source: 0.25}
+    - weather: [partly cloudy, overcast]
+      pools: {benign_teacher_source: 0.4, benign_student_source: 0.6}
+    - weather: [rainy]
+      pools: {rain_teacher_source: 0.5, rain_student_source: 0.5}
+    - weather: [foggy]
+      pools: {raw_fog_teacher_source: 0.5, raw_fog_student_source: 0.5}
+    - weather: [snowy]
+      pools: {snow_teacher_source: 0.5, snow_student_source: 0.5}
+
+filters:
+  min_box_side_px: 2                   # boxes with a shorter side after clipping are dropped (reported)
+
+validation:
+  decode_images: sample                # none | sample | all (every copied image is also size-checked)
+  decode_sample_size: 3000
+
+depth:
+  backend: depth_anything
+  model_id: depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf
+  model_revision: "<depth-model-commit-sha>"
+  device: auto
+  fp16: true
+  batch_size: 8
+  max_depth_m: 200
+  png_scale_m_per_unit: 0.005          # uint16 * 0.005 = metres (max 327 m)
+
+fog:
+  recipe_version: depth-fog-v1
+  contrast_threshold: 0.02             # Koschmieder: beta = -ln(0.02)/V = 3.912/V
+  recipes:                             # visibility bins (metres)
+    - {name: light,  visibility_m: [250, 400]}
+    - {name: medium, visibility_m: [120, 250]}
+    - {name: dense,  visibility_m: [60, 120]}
+  atmospheric_light:
+    method: dark_channel
+    clip: [180, 240]
+    jitter: 6
+  quality:
+    min_box_area_px: 64
+    invisible_t: 0.02
+    max_invisible_box_frac: 0.5
+  jpeg_quality: 95
+
+random_fog:                            # fixed RandomFog recipe for the fog ablation (offline only)
+  recipe_version: random-fog-v1
+  intensity: [0.3, 0.7]
+  seed: 0
+
+# Offline fog is the only weather transformation: benign -> fog, rainy -> rain+fog, snowy -> snow+fog.
+# Train/val entries must name their role pools; teacher pools other than clear_fog_teacher_source are refused
+# (teachers never receive mixed weather).  A source may be selected by one entry only.
+synthesis:
+  fog_teacher:                         # clear_fog_teacher_source -> depth fog -> T_fog
+    kind: fog
+    partitions: [clear_fog_teacher_source]
+    splits: [train, val]
+    source_weather: [clear]
+    source_timeofday: [daytime]
+    min_boxes: 1
+    max_sources: {train: 6000, val: 600}
+  fog_student:                         # clear_fog_student_source -> depth fog -> student / WeatherNet
+    kind: fog
+    partitions: [clear_fog_student_source]
+    splits: [train, val]
+    source_weather: [clear]
+    source_timeofday: [daytime]
+    min_boxes: 1
+    max_sources: {train: 6000, val: 600}
+    fog_ablation_splits: [train]
+  rain_fog_student:                    # rain_student_source -> rain+fog -> student / WeatherNet
+    kind: fog
+    partitions: [rain_student_source]
+    splits: [train, val]
+    source_timeofday: [daytime]
+    min_boxes: 1
+    max_sources: {train: 2500, val: 250}
+    fog_ablation_splits: [train]
+  snow_fog_student:                    # snow_student_source -> snow+fog -> student / WeatherNet
+    kind: fog
+    partitions: [snow_student_source]
+    splits: [train, val]
+    source_timeofday: [daytime]
+    min_boxes: 1
+    max_sources: {train: 2500, val: 250}
+    fog_ablation_splits: [train]
+  rain_fog_test:                       # held-out official-val rainy parents -> synthetic_rain_fog_test
+    kind: fog
+    splits: [test]
+    source_weather: [rainy]
+    source_timeofday: [daytime]
+    min_boxes: 1
+    max_sources: {test: 1000}
+  snow_fog_test:                       # held-out official-val snowy parents -> synthetic_snow_fog_test
+    kind: fog
+    splits: [test]
+    source_weather: [snowy]
+    source_timeofday: [daytime]
+    min_boxes: 1
+    max_sources: {test: 1000}
+
+manifests:
+  teacher_balance:
+    mode: equal_quota                  # N = min(available unique sources of the four teachers), per split
+    max_sources: null                  # optional cap on N
+    fog_min_synthetic_fraction: 0.5    # T_fog: raw fog first, depth fog fills the quota (>= this fraction synthetic)
+    oversample_to_max: false           # report-only: effective samples per epoch if teachers were oversampled
+  student:
+    real_caps_train: {clear: 12000, overcast: 6000, partly cloudy: 4000}
+    real_caps_val: {clear: 1500, overcast: 800, partly cloudy: 500}
+
+audit:
+  grid_samples_per_recipe: 8

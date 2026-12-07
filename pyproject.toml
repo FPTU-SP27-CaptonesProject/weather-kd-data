@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "weather-kd-data"
+version = "4.0.0"
+description = "Weather-aware multi-teacher KD - Module 1: audited, frozen data releases and the shared protocol toolkit"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.24,<3",
+    "pillow>=10,<12",
+    "pyyaml>=6,<7",
+    "huggingface_hub>=0.24,<2",
+    "ijson>=3.2,<4",
+    "matplotlib>=3.7,<4",
+]
+
+[project.optional-dependencies]
+depth = [
+    "torch>=2.2,<3",
+    "transformers>=4.45,<5",
+]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
