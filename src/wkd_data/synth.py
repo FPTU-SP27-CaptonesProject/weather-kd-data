@@ -82,13 +82,15 @@ def _depth_vis(depth: np.ndarray) -> np.ndarray:
 
 
 class Synthesizer:
-    def __init__(self, cfg: dict, repo: DataRepo, release_dir: Path, release_prefix: str, seed: int, depth_backend):
+    def __init__(self, cfg: dict, repo: DataRepo, release_dir: Path, release_prefix: str, seed: int, depth_backend,
+                 sky_backend=None):
         self.cfg = cfg
         self.repo = repo
         self.release_dir = release_dir
         self.prefix = release_prefix.rstrip("/")
         self.seed = seed
         self.depth = depth_backend
+        self.sky = sky_backend
         self.fog_cfg = cfg["fog"]
         self.depth_cfg = cfg["depth"]
         self.recipes = self.fog_cfg["recipes"]
@@ -129,9 +131,11 @@ class Synthesizer:
         for i in range(0, len(todo), bs):
             batch = todo[i: i + bs]
             images = [np.asarray(self.repo.open_image(r["image_path"])) for r, _ in batch]
-            depths = self.depth.predict([Image.fromarray(im) for im in images])
-            for (row, kinds), img, depth in zip(batch, images, depths):
-                rec = self._process(row, kinds, img, depth)
+            pils = [Image.fromarray(im) for im in images]
+            depths = self.depth.predict(pils)
+            skies = self.sky.mask(pils, depths) if self.sky else [None] * len(pils)
+            for (row, kinds), img, depth, sky in zip(batch, images, depths, skies):
+                rec = self._process(row, kinds, img, depth, sky)
                 self._append_log(rec)
                 done[row["source_image_id"]] = rec
             if (i // bs) % 50 == 0:
@@ -156,7 +160,8 @@ class Synthesizer:
         sid = row["source_image_id"]
         variant_seed = int(self.random_cfg.get("seed", 0))
         s = stable_int_hash(f"{sid}|{kind}|random", salt=f"{self.seed}|{variant_seed}") % (2**32)
-        out = random_fog(img, np.random.default_rng(s), tuple(self.random_cfg.get("intensity", (0.3, 0.7))))
+        out = random_fog(img, np.random.default_rng(s), tuple(self.random_cfg.get("intensity", (0.3, 0.7))),
+                         float(self.random_cfg.get("max_haze", 0.95)))
         tag = depth_row["weather_protocol"].replace("+", "_")
         sample_id = f"{sid}_{tag}_random_seed{variant_seed}"
         rel = f"{image_dir('random', depth_row['weather_protocol'])}/{sample_id}.jpg"
@@ -174,7 +179,8 @@ class Synthesizer:
                       "scale": 320 / img.shape[1], "boxes": row["boxes"]})
         return new
 
-    def _process(self, row: dict, kinds: list[tuple[str, bool]], img: np.ndarray, depth: np.ndarray) -> dict:
+    def _process(self, row: dict, kinds: list[tuple[str, bool]], img: np.ndarray, depth: np.ndarray,
+                 sky: np.ndarray | None = None) -> dict:
         sid = row["source_image_id"]
         if depth.shape != img.shape[:2]:
             raise ValueError(f"{sid}: depth {depth.shape} vs image {img.shape[:2]}")
@@ -190,6 +196,10 @@ class Synthesizer:
                 "model_id": self.depth.model_id,
                 "model_revision": str(self.depth.model_revision),
                 "backend": self.depth.name,
+                "sky_backend": getattr(self.sky, "name", None),
+                "sky_model_id": getattr(self.sky, "model_id", None),
+                "sky_model_revision": str(getattr(self.sky, "model_revision", None)) if self.sky else None,
+                "sky_fraction": round(float(sky.mean()), 4) if sky is not None else None,
             }
         )
         rows, quality = [], []
@@ -202,7 +212,8 @@ class Synthesizer:
                     sid, recipe, img, self.seed, self.fog_cfg["recipe_version"],
                     float(self.fog_cfg.get("contrast_threshold", 0.02)), self.fog_cfg.get("atmospheric_light", {}),
                 )
-                foggy, trans = apply_fog(img, depth_q, params.beta, params.atmospheric_light_rgb)
+                foggy, trans = apply_fog(img, depth_q, params.beta, params.atmospheric_light_rgb, sky=sky,
+                                         sky_depth_m=(self.fog_cfg.get("sky") or {}).get("sky_depth_m"))
                 vis = box_visibility(
                     trans, row["boxes"], float(qcfg.get("invisible_t", 0.02)), float(qcfg.get("min_box_area_px", 64))
                 )

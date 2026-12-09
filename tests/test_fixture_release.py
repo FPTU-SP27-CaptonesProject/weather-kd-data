@@ -69,6 +69,39 @@ def test_reader(mirror):
     assert rel.partition_source_ids("benign_student_source") and rel.weather_labels == ["benign", "rain", "fog", "snow"]
 
 
+def test_reader_packed_release(mirror, tmp_path):
+    """A Hub-packed release (heavy folders zipped) reads like the unpacked one."""
+    import shutil
+
+    from wkd_data.archive import pack_release
+
+    packed = tmp_path / "packed"
+    info = pack_release(mirror / REL, packed / REL, log=lambda *_: None)
+    assert set(info) == {f"{k}.zip" for k in ("images", "labels", "depth_metric_16bit") if (mirror / REL / k).is_dir()}
+    assert not (packed / REL / "images").exists()
+    rel = DataRelease(DataRepo(local_dir=packed), extract_dir=tmp_path / "x")
+    assert set(rel.archives) == set(info)
+    plain = DataRelease(DataRepo(local_dir=mirror))
+    rows = rel.manifest("student_train")[:5]
+    rel.prefetch(rows)
+    for r in rows:
+        assert rel.image_bytes(r) == plain.image_bytes(r)
+        assert rel.label_path(r).read_bytes() == plain.label_path(r).read_bytes()
+        assert str(rel.label_path(r)).startswith(str(tmp_path / "x"))
+    depth_rows = [r for r in rel.manifest("student_train") if r.get("depth_path")][:2]
+    for r in depth_rows:
+        assert (rel.load_depth(r) == plain.load_depth(r)).all()
+    # corrupted archive is refused
+    bad = tmp_path / "bad"
+    shutil.copytree(packed, bad)
+    with open(bad / REL / "labels.zip", "r+b") as f:
+        f.seek(100)
+        f.write(b"XXXX")
+    rel_bad = DataRelease(DataRepo(local_dir=bad), extract_dir=tmp_path / "y")
+    with pytest.raises(IOError, match="sha256"):
+        rel_bad.label_path(rows[0])
+
+
 def test_reader_rejects_older_releases(mirror, tmp_path):
     import shutil
 

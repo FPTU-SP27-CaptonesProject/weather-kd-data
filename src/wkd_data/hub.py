@@ -223,6 +223,92 @@ class DataRepo:
         self._lock = threading.Lock()
 
 
+class ExtractedRepo(DataRepo):
+    """The pinned raw repo, read from a verified local *extraction* of its zips instead of the zips themselves.
+
+    References keep the raw-zip form (``zip:<zip>::<member>``) so provenance is identical to a zip build; only the
+    bytes come from disk.  ``revision`` must be the raw commit the extraction was verified against
+    (``scripts/verify_extracted.py``: every member present, sizes equal, CRC of the files the build reads).
+
+    ``cfg`` (``data.extracted``)::
+
+        root: D:/DoAn/data
+        files: {bdd100k_labels_images_train.json: bdd100k/labels/bdd100k_labels_images_train.json, ...}
+        zips:
+          bdd100k_images_100k.zip: {dir: bdd100k/images, layout: bdd_sharded}   # 100k/<split>/<n> -> <split>/<n[:2]>/<n>
+          rgb_anon_trainvaltest.zip: {dir: acdc, prefix: rgb_anon/}              # member -> <dir>/<member>
+    """
+
+    def __init__(self, repo_id: str | None, revision: str | None, cfg: dict) -> None:
+        if not is_commit_sha(revision):
+            raise UnpinnedRevisionError(f"data.extracted needs data.revision = the raw commit the extraction was "
+                                        f"verified against, got {revision!r}")
+        super().__init__(repo_id, revision, allow_unpinned=False)
+        self.root = Path(cfg["root"])
+        self.files = {k: self.root / v for k, v in (cfg.get("files") or {}).items()}
+        self.zip_dirs = {k: dict(v) for k, v in (cfg.get("zips") or {}).items()}
+        self._names: dict[str, list[str]] = {}
+
+    def resolved_revision(self) -> str:
+        return self.revision
+
+    def describe(self) -> dict:
+        return {**super().describe(), "read_from": f"verified extraction at {self.root}"}
+
+    def _member_path(self, zip_file: str, member: str) -> Path:
+        z = self.zip_dirs[zip_file]
+        base = self.root / z["dir"]
+        if z.get("layout") == "bdd_sharded":
+            _, split, name = member.split("/", 2)
+            return base / split / name[:2] / name
+        return base / member
+
+    def file_path(self, repo_path: str) -> Path:
+        p = self.files.get(repo_path)
+        if p is None or not p.exists():
+            raise FileNotFoundError(f"{repo_path} is not mapped to an existing file under {self.root}")
+        return p
+
+    def exists(self, repo_path: str) -> bool:
+        if repo_path in self.zip_dirs:
+            return (self.root / self.zip_dirs[repo_path]["dir"]).is_dir()
+        return repo_path in self.files and self.files[repo_path].exists()
+
+    def zip_namelist(self, zip_file: str) -> list[str]:
+        if zip_file not in self._names:
+            z = self.zip_dirs[zip_file]
+            base = self.root / z["dir"]
+            names = []
+            if z.get("layout") == "bdd_sharded":
+                for split in sorted(os.listdir(base)):
+                    for shard in sorted(os.listdir(base / split)):
+                        names += [f"100k/{split}/{n}" for n in sorted(os.listdir(base / split / shard))]
+            else:
+                pre = z.get("prefix", "")
+                for dirpath, _, fns in os.walk(base / pre):
+                    rel = Path(dirpath).relative_to(base).as_posix()
+                    names += [f"{rel}/{f}" for f in sorted(fns)]
+            self._names[zip_file] = names
+        return self._names[zip_file]
+
+    def read_bytes(self, ref: str) -> bytes:
+        repo_file, member = parse_ref(ref)
+        if member is None:
+            return self.file_path(repo_file).read_bytes()
+        return self._member_path(repo_file, member).read_bytes()
+
+    def prefetch(self, refs: Iterable[str], release_prefix: str | None = None) -> None:
+        return
+
+
+def open_raw_repo(dcfg: dict) -> DataRepo:
+    """The raw input of Module 1: the Hub, a local mirror of the repo files, or a verified extraction."""
+    if dcfg.get("extracted"):
+        return ExtractedRepo(dcfg.get("repo_id"), dcfg.get("revision"), dcfg["extracted"])
+    return DataRepo(dcfg.get("repo_id"), dcfg.get("revision"), dcfg.get("local_dir"),
+                    allow_unpinned=bool(dcfg.get("allow_unpinned", False)))
+
+
 def upload_folder(
     folder: str | Path,
     repo_id: str,

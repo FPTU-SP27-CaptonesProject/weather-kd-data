@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from wkd_data.config import add_common_args, resolve_config
-from wkd_data.hub import DataRepo
+from wkd_data.hub import open_raw_repo
 from wkd_data.utils import setup_logging, write_json
 from wkd_data.validate import validate_release
 
@@ -27,7 +27,7 @@ def main() -> int:
     raw = None
     if not args.skip_raw and cfg.get("data"):
         d = cfg["data"]
-        raw = DataRepo(d.get("repo_id"), d.get("revision"), d.get("local_dir"), allow_unpinned=d.get("allow_unpinned", False))
+        raw = open_raw_repo(d)
     report = validate_release(release_dir, raw_repo=raw, verify_checksums=not args.skip_checksums)
     out = release_dir.parent.parent / "_work" / release_dir.name / "validation_report.json"
     write_json(out, report)

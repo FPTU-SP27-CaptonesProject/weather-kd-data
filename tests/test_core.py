@@ -141,3 +141,78 @@ def test_metrics_against_pycocotools_if_available():
     ours = evaluate_detections(gts, preds, num_classes=3)
     assert ours["mAP50_95"] == pytest.approx(ev.stats[0], abs=0.02)
     assert ours["mAP50"] == pytest.approx(ev.stats[1], abs=0.02)
+
+
+# ---------------------------------------------------------------- depth-fog-v2 / random-fog-v2
+def test_sky_mask_turns_the_sky_into_atmospheric_light():
+    import numpy as np
+    from wkd_data.fog import apply_fog
+
+    img = np.full((2, 3, 3), 50, np.uint8)
+    depth = np.full((2, 3), 40.0, np.float32)    # the depth model puts real sky at ~25-45 m
+    sky = np.array([[0.0, 0.5, 1.0], [0.0, 0.5, 1.0]], np.float32)   # ground, feathered edge, sky
+    beta = 3.912 / 400                           # lightest fog
+    _, t_old = apply_fog(img, depth, beta, [200, 200, 200])
+    foggy, t = apply_fog(img, depth, beta, [200, 200, 200], sky=sky)
+    assert t_old[0, 2] > 0.6                     # v1: the sky kept most of its contrast (stayed blue)
+    assert t[0, 2] == 0 and (foggy[:, 2] == 200).all()   # v2: sky = atmospheric light
+    assert 0 < t[0, 1] < t_old[0, 1]             # feathered edge, no seam
+    assert t[0, 0] == t_old[0, 0]                # ground pixels unchanged
+
+
+def test_finite_sky_depth_keeps_some_sky_in_light_fog_only():
+    import numpy as np
+    from wkd_data.fog import apply_fog
+
+    img = np.full((1, 1, 3), 50, np.uint8)
+    depth = np.full((1, 1), 40.0, np.float32)
+    sky = np.ones((1, 1), np.float32)
+    _, t_light = apply_fog(img, depth, 3.912 / 400, [210] * 3, sky=sky, sky_depth_m=150)
+    _, t_dense = apply_fog(img, depth, 3.912 / 60, [210] * 3, sky=sky, sky_depth_m=150)
+    assert 0.15 < t_light[0, 0] < 0.35 and t_dense[0, 0] < 0.001
+
+
+def test_uniform_atmospheric_light_is_grey_and_in_range():
+    import numpy as np
+    from wkd_data.fog import choose_params
+
+    img = np.full((40, 60, 3), 250, np.uint8)     # bright sunny sky: dark channel would hit the clip
+    recipe = {"name": "dense", "visibility_m": [60, 120]}
+    cfg = {"method": "uniform", "range": [190, 230], "clip": [180, 240], "jitter": 0}
+    vals = [choose_params(f"s{i}", recipe, img, 0, "v", 0.02, cfg).atmospheric_light_rgb for i in range(30)]
+    assert all(len(set(a)) == 1 and 190 <= a[0] <= 230 for a in vals) and len({a[0] for a in vals}) > 5
+
+
+def test_feathered_mask_and_fixture_sky_backend():
+    import numpy as np
+    from wkd_data.depth import DepthSaturationSky, feather
+
+    m = np.zeros((20, 20), bool)
+    m[:10] = True
+    w = feather(m, 3)
+    assert w[0, 5] > 0.99 and w[19, 5] < 0.01 and 0 < w[10, 5] < 1
+    s = DepthSaturationSky(190, 199.5).mask([None], [np.array([[10.0, 195.0, 200.0]], np.float32)])[0]
+    assert s[0, 0] == 0 and 0 < s[0, 1] < 1 and s[0, 2] == 1
+
+
+def test_grey_atmospheric_light_has_no_colour_cast():
+    import numpy as np
+    from wkd_data.fog import choose_params
+
+    img = np.zeros((40, 60, 3), np.uint8)
+    img[:10] = (235, 225, 170)                   # warm, yellowish bright region
+    recipe = {"name": "dense", "visibility_m": [60, 120]}
+    cfg = {"clip": [180, 240], "jitter": 6}
+    tinted = choose_params("s", recipe, img, 0, "v", 0.02, cfg).atmospheric_light_rgb
+    grey = choose_params("s", recipe, img, 0, "v", 0.02, cfg | {"grey": True}).atmospheric_light_rgb
+    assert len(set(tinted)) > 1 and len(set(grey)) == 1
+
+
+def test_random_fog_haze_is_capped():
+    import numpy as np
+    from wkd_data.fog import random_fog
+
+    img = np.zeros((60, 80, 3), np.uint8)
+    for seed in range(20):
+        out = random_fog(img, np.random.default_rng(seed), (0.25, 0.55), max_haze=0.8)
+        assert out.max() <= round(0.8 * 235) + 1    # haze opacity never exceeds max_haze (A <= 235)

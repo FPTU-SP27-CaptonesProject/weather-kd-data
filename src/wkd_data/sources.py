@@ -227,6 +227,9 @@ def parse_acdc_coco(coco: dict, member_index: dict[str, str], zip_file: str, lab
     ACDC is never used for training, validation or selection; only its fog condition is read.  Classes are
     mapped by name onto the 10-class map (ACDC has 8 of them; ``eval_class_ids`` restricts the evaluation).
     """
+    if "annotations" not in coco:
+        # e.g. instancesonly_fog_test_image_info.json: image list only, no ground truth
+        raise ValueError(f"{labels_file} has no 'annotations' (image-info file?): it cannot be an evaluation input")
     cats = {c["id"]: ACDC_CATEGORY_ALIASES.get(c["name"]) for c in coco.get("categories", [])}
     eval_ids = sorted({CLASS_TO_ID[c] for c in cats.values() if c})
     by_img: dict[int, list[dict]] = collections.defaultdict(list)

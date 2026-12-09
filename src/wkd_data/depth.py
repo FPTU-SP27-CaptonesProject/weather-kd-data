@@ -122,6 +122,85 @@ class DepthAnythingMetric:
         return res
 
 
+# ------------------------------------------------------------------ sky masks (depth-fog-v2)
+# Depth Anything V2 Metric Outdoor does NOT put the sky at its 80 m ceiling: on BDD clear images most sky pixels
+# come out at 25-45 m, so a depth threshold cannot find the sky.  Fog needs it: in fog the sky is the
+# atmospheric light itself (t = 0).  The production backend is a Cityscapes semantic-segmentation model.
+class SegformerSky:
+    """Sky mask from a Cityscapes-trained SegFormer (class ``sky``); returns a feathered weight in [0, 1]."""
+
+    name = "segformer"
+
+    def __init__(self, model_id: str = "nvidia/segformer-b2-finetuned-cityscapes-1024-1024", model_revision: str = "main",
+                 device: str = "auto", fp16: bool = True, feather_px: float = 3.0, sky_label: str = "sky"):
+        import torch
+        from transformers import AutoImageProcessor, AutoModelForSemanticSegmentation
+
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device, self.model_id, self.feather_px = device, model_id, float(feather_px)
+        self.processor = AutoImageProcessor.from_pretrained(model_id, revision=model_revision)
+        self.model = AutoModelForSemanticSegmentation.from_pretrained(model_id, revision=model_revision).to(device).eval()
+        self.fp16 = fp16 and device.startswith("cuda")
+        if self.fp16:
+            self.model = self.model.half()
+        if sky_label not in self.model.config.label2id:
+            raise ValueError(f"{model_id} has no {sky_label!r} class")
+        self.sky_id = int(self.model.config.label2id[sky_label])
+        self.model_revision = getattr(self.model.config, "_commit_hash", None) or model_revision
+
+    def mask(self, images: list[Image.Image], depths: list[np.ndarray] | None = None) -> list[np.ndarray]:
+        import torch
+
+        x = self.processor(images=images, return_tensors="pt")["pixel_values"].to(self.device)
+        if self.fp16:
+            x = x.half()
+        with torch.inference_mode():
+            out = self.model(pixel_values=x)
+        segs = self.processor.post_process_semantic_segmentation(out, target_sizes=[(im.height, im.width) for im in images])
+        return [feather((s.cpu().numpy() == self.sky_id), self.feather_px) for s in segs]
+
+
+class DepthSaturationSky:
+    """Sky = depth at the backend ceiling.  ONLY for fixtures (the geometric backend saturates by construction)."""
+
+    name = "depth_saturation"
+    model_id = "depth-saturation-v1"
+    model_revision = "n/a"
+
+    def __init__(self, start_m: float, end_m: float):
+        self.start_m, self.end_m = float(start_m), float(end_m)
+
+    def mask(self, images: list[Image.Image], depths: list[np.ndarray] | None = None) -> list[np.ndarray]:
+        from .fog import sky_weight
+
+        return [sky_weight(d, self.start_m, self.end_m) for d in depths]
+
+
+def feather(mask: np.ndarray, radius_px: float) -> np.ndarray:
+    """Boolean mask -> float weight with a soft edge (no hard seam at the skyline)."""
+    from PIL import ImageFilter
+
+    m = Image.fromarray(mask.astype(np.uint8) * 255)
+    if radius_px > 0:
+        m = m.filter(ImageFilter.GaussianBlur(radius_px))
+    return np.asarray(m, dtype=np.float32) / 255.0
+
+
+def make_sky_backend(cfg: dict | None):
+    """``fog.sky`` -> sky backend, or None (no sky handling, depth-fog-v1 behaviour)."""
+    if not cfg:
+        return None
+    method = cfg.get("method", "segformer")
+    if method == "segformer":
+        return SegformerSky(model_id=cfg.get("model_id", "nvidia/segformer-b2-finetuned-cityscapes-1024-1024"),
+                            model_revision=cfg.get("model_revision", "main"), device=cfg.get("device", "auto"),
+                            fp16=cfg.get("fp16", True), feather_px=cfg.get("feather_px", 3.0))
+    if method == "depth_saturation":
+        return DepthSaturationSky(cfg["start_m"], cfg["end_m"])
+    raise ValueError(f"unknown sky method {method!r}")
+
+
 def make_depth_backend(cfg: dict):
     backend = cfg.get("backend", "depth_anything")
     if backend == "geometric":
