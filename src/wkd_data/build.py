@@ -41,8 +41,8 @@ from .constants import (
     WEATHER_LABELS,
     WEATHER_PROTOCOL,
 )
-from .depth import make_depth_backend
-from .hub import DataRepo, parse_ref
+from .depth import make_depth_backend, make_sky_backend
+from .hub import DataRepo, make_zip_ref, open_raw_repo, parse_ref
 from .manifests import build_manifests
 from .release import build_release, input_artifact, write_release
 from .schema import JSON_SCHEMA, validate_row
@@ -199,19 +199,19 @@ def parse_raw(cfg: dict, repo: DataRepo, stats: ParseStats) -> tuple[list[dict],
         img_zip = files["acdc_images_zip"]
         names = [n for n in repo.zip_namelist(img_zip) if "/fog/" in f"/{n}" and n.lower().endswith((".png", ".jpg"))]
         index = {n.rsplit("/", 1)[-1]: n for n in names}
-        import io
         import json
-        import zipfile
 
-        with zipfile.ZipFile(repo.file_path(files["acdc_annotations_zip"])) as zf:
-            members = acfg.get("annotation_members") or sorted(
-                n for n in zf.namelist() if "/fog/" in f"/{n}" and n.endswith(".json"))
-            for member in members:
-                coco = json.load(io.BytesIO(zf.read(member)))
-                parsed, rep = parse_acdc_coco(coco, index, img_zip, f"{files['acdc_annotations_zip']}:{member}",
-                                              min_side, stats)
-                rows.extend(parsed)
-                reports.append({"split": f"acdc:{member}", **rep})
+        ann_zip = files["acdc_annotations_zip"]
+        # Only the labelled fog GT files (train + val = 500 images).  The zip also ships
+        # fog/instancesonly_fog_test_image_info.json: 500 test images WITHOUT annotations, which must never
+        # become evaluation rows (every prediction on them would count as a false positive).
+        members = acfg.get("annotation_members") or sorted(
+            n for n in repo.zip_namelist(ann_zip) if "/fog/" in f"/{n}" and n.endswith("_gt_detection.json"))
+        for member in members:
+            coco = json.loads(repo.read_bytes(make_zip_ref(ann_zip, member)))
+            parsed, rep = parse_acdc_coco(coco, index, img_zip, f"{ann_zip}:{member}", min_side, stats)
+            rows.extend(parsed)
+            reports.append({"split": f"acdc:{member}", **rep})
     dup = [k for k, v in collections.Counter(r["sample_id"] for r in rows).items() if v > 1]
     if dup:
         raise RuntimeError(f"duplicate sample ids across BDD splits: {dup[:5]}")
@@ -336,8 +336,7 @@ def build(cfg: dict) -> Path | None:
     dcfg = cfg["data"]
     if dcfg.get("repo_id") and dcfg.get("repo_id") == cfg["output"].get("repo_id"):
         raise ValueError("the processed release must be written to a different repo than the raw input")
-    repo = DataRepo(dcfg.get("repo_id"), dcfg.get("revision"), dcfg.get("local_dir"),
-                    allow_unpinned=bool(dcfg.get("allow_unpinned", False)))
+    repo = open_raw_repo(dcfg)
     raw_rev = repo.resolved_revision()
     salt = cfg["splits"]["salt"]
 
@@ -380,10 +379,11 @@ def build(cfg: dict) -> Path | None:
     # 5. depth + depth fog + RandomFog variants (all offline)
     syn_rows, depth_meta, quality = [], [], []
     synth = None
-    depth_backend = None
+    depth_backend = sky_backend = None
     if jobs:
         depth_backend = make_depth_backend(cfg["depth"])
-        synth = Synthesizer(cfg, repo, release_dir, prefix, seed, depth_backend)
+        sky_backend = make_sky_backend(cfg["fog"].get("sky"))
+        synth = Synthesizer(cfg, repo, release_dir, prefix, seed, depth_backend, sky_backend)
         syn_rows, depth_meta, quality = synth.run(jobs)
     grids = synth.write_grids(release_dir / "reports" / "fog_audit") if synth else []
 
@@ -436,11 +436,18 @@ def build(cfg: dict) -> Path | None:
         "backend": getattr(depth_backend, "name", None),
         "model_id": getattr(depth_backend, "model_id", None),
         "model_revision": str(getattr(depth_backend, "model_revision", None)),
+        "sky_backend": getattr(sky_backend, "name", None),
+        "sky_model_id": getattr(sky_backend, "model_id", None),
+        "sky_model_revision": str(getattr(sky_backend, "model_revision", None)),
     }
     is_fixture = bool(cfg["release"].get("is_fixture", False))
     inputs = [input_artifact(repo.repo_id or f"local:{dcfg.get('local_dir')}", raw_rev, "dataset")]
+    if dcfg.get("extracted"):
+        inputs[0]["read_from"] = repo.describe()["read_from"]
     if depth_info["model_id"] and depth_info["backend"] == "depth_anything":
         inputs.append(input_artifact(depth_info["model_id"], depth_info["model_revision"], "model"))
+    if depth_info["sky_backend"] == "segformer":
+        inputs.append(input_artifact(depth_info["sky_model_id"], depth_info["sky_model_revision"], "model"))
     ablation = {v: counts.get(f"student_train_fog_{v}", 0) for v in ("none", "random", "depth")}
     release = build_release(
         artifact_type="data",

@@ -13,3 +13,8 @@ torch-cache/
 handoffs/
 *.pt
 !configs/**
+
+# local build output (data-v4 release: BDD/ACDC images, licence forbids redistribution) and machine-specific input locks
+out/
+raw_mirror/
+configs/*.local.yaml

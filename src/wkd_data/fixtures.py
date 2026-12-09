@@ -70,15 +70,17 @@ FIXTURE_CONFIG: dict = {
     "validation": {"decode_images": "all"},
     "depth": {"backend": "geometric", "batch_size": 4, "max_depth_m": 200, "png_scale_m_per_unit": 0.005},
     "fog": {
-        "recipe_version": "depth-fog-v1",
+        "recipe_version": "depth-fog-v2",
         "contrast_threshold": 0.02,
         "recipes": [{"name": "light", "visibility_m": [250, 400]}, {"name": "medium", "visibility_m": [120, 250]},
                     {"name": "dense", "visibility_m": [60, 120]}],
-        "atmospheric_light": {"method": "dark_channel", "clip": [180, 240], "jitter": 6},
+        # offline fixture: no segmentation model; the geometric backend puts its sky at max_depth_m=200
+        "sky": {"method": "depth_saturation", "start_m": 190, "end_m": 199.5, "sky_depth_m": 150},
+        "atmospheric_light": {"method": "uniform", "range": [190, 230], "grey": True, "clip": [180, 240], "jitter": 0},
         "quality": {"min_box_area_px": 64, "invisible_t": 0.02, "max_invisible_box_frac": 0.5},
         "jpeg_quality": 90,
     },
-    "random_fog": {"recipe_version": "random-fog-v1", "intensity": [0.3, 0.7], "seed": 0},
+    "random_fog": {"recipe_version": "random-fog-v2", "intensity": [0.25, 0.55], "max_haze": 0.8, "seed": 0},
     "synthesis": {
         "fog_teacher": {"kind": "fog", "partitions": ["clear_fog_teacher_source"], "splits": ["train", "val"],
                         "source_timeofday": ["daytime"], "max_sources": {"train": 12, "val": 4}},
@@ -220,6 +222,18 @@ def make_fixture_acdc(root: Path, rng: np.random.Generator) -> None:
             # another condition that must be ignored
             zann.writestr(f"gt_detection/night/instancesonly_night_{split}_gt_detection.json",
                           json.dumps({"images": [], "annotations": [], "categories": []}))
+        # Like the real ACDC zip: unlabelled fog test images + an image-info json (no "annotations" key).
+        # They must never become acdc_fog_test rows.
+        test_images = []
+        for i in range(2):
+            arr, _, _ = _scene(rng, ACDC_W, ACDC_H, "foggy", "daytime", 1)
+            fname = f"fog/test/GOPR0477/GOPR0477_frame_{200 + i:06d}_rgb_anon.png"
+            buf = io.BytesIO()
+            Image.fromarray(arr).save(buf, format="PNG")
+            zimg.writestr(f"rgb_anon/{fname}", buf.getvalue())
+            test_images.append({"id": i + 1, "file_name": fname, "width": ACDC_W, "height": ACDC_H})
+        zann.writestr("gt_detection/fog/instancesonly_fog_test_image_info.json",
+                      json.dumps({"images": test_images, "categories": [{"id": cid, "name": nm} for cid, nm in ACDC_CATS]}))
         arr, _, _ = _scene(rng, ACDC_W, ACDC_H, "clear", "night", 1)
         buf = io.BytesIO()
         Image.fromarray(arr).save(buf, format="PNG")

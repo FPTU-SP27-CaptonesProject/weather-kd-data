@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import io
 import logging
+import os
+import threading
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +27,7 @@ from .release import input_artifact, validate_release_dict
 from .utils import read_json, read_jsonl
 
 LOG = logging.getLogger("wkd.reader")
+_EXTRACT_LOCK = threading.Lock()
 
 
 class IncompatibleReleaseError(RuntimeError):
@@ -31,7 +35,8 @@ class IncompatibleReleaseError(RuntimeError):
 
 
 class DataRelease:
-    def __init__(self, repo: DataRepo, release_path: str = f"releases/{DATA_RELEASE_NAME}"):
+    def __init__(self, repo: DataRepo, release_path: str = f"releases/{DATA_RELEASE_NAME}",
+                 extract_dir: str | Path | None = None):
         self.repo = repo
         self.release_path = release_path.rstrip("/")
         self.release = read_json(self._file("release.json"))
@@ -41,6 +46,76 @@ class DataRelease:
         self.class_map = read_json(self._file("metadata/class_map.json"))
         self.preprocessing = read_json(self._file("metadata/preprocessing_config.json"))
         self._manifests: dict[str, list[dict]] = {}
+        self.extract_dir = Path(extract_dir) if extract_dir else None
+        self.archives = self._load_archives()
+
+    # ------------------------------------------------------------ archives
+    # On the Hub the heavy folders (images/, labels/, depth_metric_16bit/) ship as uncompressed zips
+    # (<release>/<folder>.zip, listed with their sha256 in archives.json): a Hub directory holds at most
+    # 10,000 files. Manifest paths stay the unzipped ones; on first use each zip is downloaded, verified and
+    # extracted once into a per-revision cache, and paths under that folder resolve there.
+    def _load_archives(self) -> dict:
+        name = f"{self.release_path}/archives.json"
+        try:
+            if not self.repo.exists(name):
+                return {}
+        except Exception:  # offline with a warm cache: fall through to file_path
+            pass
+        try:
+            arch = read_json(self.repo.file_path(name))
+        except FileNotFoundError:
+            return {}
+        # a local mirror that already holds the extracted folders needs no archives
+        if self.repo.is_local:
+            arch = {k: v for k, v in arch.items() if not (self.repo.local_dir / self.release_path / k[:-4]).is_dir()}
+        return arch
+
+    def _extract_root(self) -> Path:
+        if self.extract_dir is None:
+            base = Path(os.environ.get("WKD_EXTRACT_DIR", Path.home() / ".cache" / "wkd" / "extracted"))
+            repo = (self.repo.repo_id or "local").replace("/", "__")
+            self.extract_dir = base / repo / self.repo.resolved_revision()[:12]
+        return self.extract_dir
+
+    def _ensure_archive(self, zip_name: str) -> Path:
+        root = self._extract_root()
+        done = root / self.release_path / f".{zip_name}.complete"
+        info = self.archives[zip_name]
+        if done.exists() and done.read_text().strip() == info["sha256"]:
+            return root
+        with _EXTRACT_LOCK:
+            if done.exists() and done.read_text().strip() == info["sha256"]:
+                return root
+            from .utils import sha256_file
+
+            zpath = self.repo.file_path(f"{self.release_path}/{zip_name}")
+            got = sha256_file(zpath)
+            if got != info["sha256"]:
+                raise IOError(f"{zip_name}: sha256 {got} != archives.json {info['sha256']}")
+            LOG.info("Extracting %s (%d files) to %s", zip_name, info["files"], root)
+            dest = root / self.release_path
+            with zipfile.ZipFile(zpath) as zf:
+                zf.extractall(dest)
+            done.parent.mkdir(parents=True, exist_ok=True)
+            done.write_text(info["sha256"])
+        return root
+
+    def _path(self, repo_path: str) -> Path:
+        """Local path of a release file, from its archive when the folder ships zipped."""
+        prefix = self.release_path + "/"
+        if self.archives and repo_path.startswith(prefix):
+            zip_name = repo_path[len(prefix):].split("/", 1)[0] + ".zip"
+            if zip_name in self.archives:
+                p = self._ensure_archive(zip_name) / repo_path
+                if not p.exists():
+                    raise FileNotFoundError(f"{repo_path} not in {zip_name}")
+                return p
+        return self.repo.file_path(repo_path)
+
+    def _read(self, ref: str) -> bytes:
+        if parse_ref(ref)[1] is not None:
+            return self.repo.read_bytes(ref)
+        return self._path(ref).read_bytes()
 
     # ------------------------------------------------------------ construction
     @classmethod
@@ -53,7 +128,7 @@ class DataRelease:
             cache_dir=d.get("cache_dir"),
             allow_unpinned=d.get("allow_unpinned", False) if allow_unpinned is None else allow_unpinned,
         )
-        return cls(repo, d.get("release_path", f"releases/{DATA_RELEASE_NAME}"))
+        return cls(repo, d.get("release_path", f"releases/{DATA_RELEASE_NAME}"), d.get("extract_dir"))
 
     def _file(self, name: str) -> Path:
         return self.repo.file_path(f"{self.release_path}/{name}")
@@ -139,10 +214,18 @@ class DataRelease:
 
     # ------------------------------------------------------------ images
     def prefetch(self, rows: list[dict]) -> None:
-        self.repo.prefetch([r["image_path"] for r in rows])
+        refs = [r["image_path"] for r in rows]
+        if self.archives:
+            prefix = self.release_path + "/"
+            zips = {ref[len(prefix):].split("/", 1)[0] + ".zip" for ref in refs if ref.startswith(prefix)}
+            for z in sorted(zips & set(self.archives)):
+                self._ensure_archive(z)
+            refs = [ref for ref in refs
+                    if not (ref.startswith(prefix) and ref[len(prefix):].split("/", 1)[0] + ".zip" in self.archives)]
+        self.repo.prefetch(refs)
 
     def image_bytes(self, row: dict) -> bytes:
-        return self.repo.read_bytes(row["image_path"])
+        return self._read(row["image_path"])
 
     def load_pil(self, row: dict) -> Image.Image:
         return Image.open(io.BytesIO(self.image_bytes(row))).convert("RGB")
@@ -163,7 +246,7 @@ class DataRelease:
 
     def label_path(self, row: dict) -> Path:
         """Local path of the YOLO txt label of a manifest row."""
-        return self.repo.file_path(row["label_path"])
+        return self._path(row["label_path"])
 
     def partition_source_ids(self, partition: str) -> set[str]:
         """Source ids of one clear pool, read from splits/source_partition.csv."""
@@ -176,4 +259,4 @@ class DataRelease:
         from .depth import load_depth_png
 
         scale = float(self.release.get("depth_png_scale_m_per_unit", 0.005))
-        return load_depth_png(self.repo.read_bytes(row["depth_path"]), scale)
+        return load_depth_png(self._read(row["depth_path"]), scale)

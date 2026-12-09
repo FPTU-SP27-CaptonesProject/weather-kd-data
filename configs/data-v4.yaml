@@ -29,11 +29,12 @@ raw_files:
   bdd_labels_val: bdd100k_labels_images_val.json
   # Optional, evaluation-only ACDC fog input (acdc_fog_test).  Read only when acdc_fog_test.enabled is true.
   # acdc_images_zip: rgb_anon_trainvaltest.zip
-  # acdc_annotations_zip: <ACDC detection GT zip>
+  # acdc_annotations_zip: gt_detection_trainval.zip
 
 acdc_fog_test:
   enabled: false                       # set true AND add the two acdc_* raw_files to build acdc_fog_test
-  annotation_members: null             # null = every */fog/*.json in the annotation zip
+  annotation_members: null             # null = every */fog/*_gt_detection.json (train + val, 500 labelled images);
+                                       # fog/*_test_image_info.json has no labels and is never read
 
 splits:
   val_fraction: 0.10                   # of the official BDD train split, grouped by source video
@@ -45,8 +46,8 @@ source_partition:
   salt: wkd-partition-v4
   rules:
     - weather: [clear]
-      pools: {benign_teacher_source: 0.25, benign_student_source: 0.35,
-              clear_fog_teacher_source: 0.15, clear_fog_student_source: 0.25}
+      pools: {benign_teacher_source: 0.18, benign_student_source: 0.35,   # 0.25/0.15 -> 0.18/0.22: T_fog ~2.4k sources
+              clear_fog_teacher_source: 0.22, clear_fog_student_source: 0.25}
     - weather: [partly cloudy, overcast]
       pools: {benign_teacher_source: 0.4, benign_student_source: 0.6}
     - weather: [rainy]
@@ -70,20 +71,29 @@ depth:
   device: auto
   fp16: true
   batch_size: 8
-  max_depth_m: 200
+  max_depth_m: 80                      # = model config max_depth: the Metric-Outdoor model never predicts more
   png_scale_m_per_unit: 0.005          # uint16 * 0.005 = metres (max 327 m)
 
 fog:
-  recipe_version: depth-fog-v1
+  recipe_version: depth-fog-v2         # v2: segmented sky -> t = 0, grey atmospheric light
   contrast_threshold: 0.02             # Koschmieder: beta = -ln(0.02)/V = 3.912/V
   recipes:                             # visibility bins (metres)
     - {name: light,  visibility_m: [250, 400]}
     - {name: medium, visibility_m: [120, 250]}
     - {name: dense,  visibility_m: [60, 120]}
-  atmospheric_light:
-    method: dark_channel
+  sky:                                 # sky = infinitely far (t = 0): white-grey in fog, as in Foggy Cityscapes.
+    method: segformer                  # the depth model puts most sky at 25-45 m, so depth cannot find it
+    model_id: nvidia/segformer-b2-finetuned-cityscapes-1024-1024
+    model_revision: d633b2072669ca68d8f8e309de9b52bfdbf6bf72
+    fp16: true
+    feather_px: 3                      # soft mask edge: no seam at the skyline
+    sky_depth_m: 150                   # optical depth of the fog layer on sky pixels: light fog keeps a hint of blue
+  atmospheric_light:                   # grey, sampled per image (seeded): calibrated on the sky of REAL fog
+    method: uniform                    # (ACDC fog ~201, BDD foggy ~223).  dark_channel on a clear source always
+    range: [190, 230]                  # hit the 240 clip -> near-white sky
+    grey: true
     clip: [180, 240]
-    jitter: 6
+    jitter: 0
   quality:
     min_box_area_px: 64
     invisible_t: 0.02
@@ -91,8 +101,9 @@ fog:
   jpeg_quality: 95
 
 random_fog:                            # fixed RandomFog recipe for the fog ablation (offline only)
-  recipe_version: random-fog-v1
-  intensity: [0.3, 0.7]
+  recipe_version: random-fog-v2        # v2: weaker, capped haze (v1 could turn whole images white)
+  intensity: [0.25, 0.55]
+  max_haze: 0.8
   seed: 0
 
 # Offline fog is the only weather transformation: benign -> fog, rainy -> rain+fog, snowy -> snow+fog.

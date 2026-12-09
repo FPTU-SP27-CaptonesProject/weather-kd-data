@@ -25,11 +25,14 @@ def beta_from_visibility(visibility_m: float, contrast_threshold: float = 0.02) 
 
 
 def estimate_atmospheric_light(
-    img: np.ndarray, top_fraction: float = 0.001, patch: int = 15, clip: tuple[int, int] = (180, 240)
+    img: np.ndarray, top_fraction: float = 0.001, patch: int = 15, clip: tuple[int, int] = (180, 240),
+    grey: bool = False,
 ) -> np.ndarray:
     """Dark-channel-prior estimate of A (He et al.), clipped to a plausible daytime range.
 
     Computed on a <=320 px wide copy: A is a global quantity and the min-filter is the slow part.
+    ``grey=True`` replaces the per-channel estimate by its mean: fog scatters all visible wavelengths almost
+    equally, so a per-channel A picked from a warm facade or a low sun gives a yellow "smog" cast.
     """
     if img.shape[1] > 320:
         k = img.shape[1] / 320
@@ -41,6 +44,8 @@ def estimate_atmospheric_light(
     n = max(1, int(dark.size * top_fraction))
     idx = np.argpartition(dark.ravel(), -n)[-n:]
     a = img.reshape(-1, 3)[idx].astype(np.float32).mean(axis=0)
+    if grey:
+        a = np.full(3, a.mean(), dtype=np.float32)
     return np.clip(a, clip[0], clip[1])
 
 
@@ -68,10 +73,15 @@ def choose_params(
     lo, hi = recipe["visibility_m"]
     vis = int(round(rng.uniform(lo, hi)))
     clip = tuple(a_cfg.get("clip", (180, 240)))
-    a = estimate_atmospheric_light(img, clip=clip)
+    if a_cfg.get("method", "dark_channel") == "uniform":
+        # Calibrated on real fog: on a CLEAR source the dark channel finds the sunny sky and always hits the upper
+        # clip (A ~ 240, a near-white fog sky), while the sky of real fog is ~200 (ACDC) to ~223 (BDD foggy).
+        a = np.full(3, rng.uniform(*a_cfg.get("range", (190, 230))), dtype=np.float32)
+    else:
+        a = estimate_atmospheric_light(img, clip=clip, grey=bool(a_cfg.get("grey", False)))
     jitter = float(a_cfg.get("jitter", 0.0))
     if jitter:
-        a = np.clip(a + rng.uniform(-jitter, jitter), clip[0], clip[1])
+        a = np.clip(a + rng.uniform(-jitter, jitter), clip[0], clip[1])  # one scalar: keeps a grey A grey
     return FogParams(
         recipe_name=recipe["name"],
         visibility_m=vis,
@@ -81,11 +91,30 @@ def choose_params(
     )
 
 
-def apply_fog(img: np.ndarray, depth_m: np.ndarray, beta: float, a_rgb) -> tuple[np.ndarray, np.ndarray]:
-    """Return (foggy uint8 image, transmission map)."""
+def sky_weight(depth_m: np.ndarray, start_m: float, end_m: float) -> np.ndarray:
+    """0 below ``start_m``, 1 from ``end_m`` on, linear in between (fixture sky rule, see depth.DepthSaturationSky)."""
+    return np.clip((depth_m.astype(np.float32) - start_m) / max(1e-6, end_m - start_m), 0.0, 1.0)
+
+
+def apply_fog(img: np.ndarray, depth_m: np.ndarray, beta: float, a_rgb,
+              sky: np.ndarray | None = None, sky_depth_m: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Return (foggy uint8 image, transmission map).
+
+    ``sky`` is a per-pixel weight in [0, 1] (1 = sky).  Without it the sky keeps exp(-beta * d_model) of its
+    contrast (the depth model puts the sky at 25-45 m) and stays blue even in dense fog.  On sky pixels the
+    depth is replaced by ``sky_depth_m``: the optical depth of a finite fog layer, so light fog still lets
+    some blue sky through while dense fog turns it into the atmospheric light.  ``None`` = infinitely far
+    (t = 0, Foggy Cityscapes)."""
     if depth_m.shape != img.shape[:2]:
         raise ValueError(f"depth {depth_m.shape} not aligned with image {img.shape[:2]}")
-    t = np.exp(-beta * depth_m.astype(np.float32))[..., None]
+    t = np.exp(-beta * depth_m.astype(np.float32))
+    if sky is not None:
+        if sky.shape != depth_m.shape:
+            raise ValueError(f"sky mask {sky.shape} not aligned with depth {depth_m.shape}")
+        w = np.clip(sky.astype(np.float32), 0.0, 1.0)
+        t_sky = 0.0 if sky_depth_m is None else math.exp(-beta * float(sky_depth_m))
+        t = t * (1.0 - w) + t_sky * w
+    t = t[..., None]
     j = img.astype(np.float32)
     a = np.asarray(a_rgb, dtype=np.float32)[None, None, :]
     out = j * t + a * (1.0 - t)
@@ -132,8 +161,12 @@ def pick_recipe(source_id: str, recipes: list[dict], seed: int) -> dict:
     return recipes[stable_int_hash(source_id, salt=f"recipe{seed}") % len(recipes)]
 
 
-def random_fog(img: np.ndarray, rng: np.random.Generator, intensity: tuple[float, float] = (0.3, 0.7)) -> np.ndarray:
-    """Depth-free 'RandomFog' baseline (uniform haze + soft patches), for the fog ablation."""
+def random_fog(img: np.ndarray, rng: np.random.Generator, intensity: tuple[float, float] = (0.3, 0.7),
+               max_haze: float = 0.95) -> np.ndarray:
+    """Depth-free 'RandomFog' baseline (uniform haze + soft patches), for the fog ablation.
+
+    ``max_haze`` caps the haze opacity: above ~0.8 whole images turn white and the ablation would compare
+    depth fog with an unusable image instead of with fog that ignores depth."""
     h, w = img.shape[:2]
     alpha = rng.uniform(*intensity)
     haze = np.full((h, w), alpha, dtype=np.float32)
@@ -142,7 +175,7 @@ def random_fog(img: np.ndarray, rng: np.random.Generator, intensity: tuple[float
         r = rng.uniform(0.1, 0.35) * max(h, w)
         yy, xx = np.ogrid[:h, :w]
         haze += 0.25 * alpha * np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / (2 * r * r))
-    haze = np.clip(haze, 0, 0.95)[..., None]
+    haze = np.clip(haze, 0, max_haze)[..., None]
     a = rng.uniform(190, 235)
     out = img.astype(np.float32) * (1 - haze) + a * haze
     return np.clip(out, 0, 255).astype(np.uint8)

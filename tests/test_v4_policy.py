@@ -165,6 +165,22 @@ def test_detection_class_mapping_is_valid(mirror):
     assert acdc and all(r["eval_class_ids"] == list(range(8)) and max(r["labels"], default=0) < 8 for r in acdc)
 
 
+def test_acdc_unlabelled_test_images_are_never_evaluation_rows(mirror):
+    """The ACDC zip also ships fog/instancesonly_fog_test_image_info.json (no annotations): only the labelled
+    train + val fog GT (3 + 2 images in the fixture) may become acdc_fog_test rows."""
+    acdc = _manifests(mirror)["acdc_fog_test"]
+    assert len(acdc) == 5
+    assert not [r for r in acdc if "/fog/test/" in r["provenance"]["image_member"]]
+
+
+def test_acdc_image_info_file_is_refused():
+    from wkd_data.sources import ParseStats, parse_acdc_coco
+
+    with pytest.raises(ValueError, match="no 'annotations'"):
+        parse_acdc_coco({"images": [{"id": 1, "file_name": "fog/test/x.png", "width": 4, "height": 4}],
+                         "categories": []}, {}, "z.zip", "info.json", 2.0, ParseStats())
+
+
 # ----------------------------------------------------------------------------- 3.3 strict partition
 def test_teacher_and_student_sources_are_disjoint_per_condition(mirror):
     m = _manifests(mirror)
