@@ -25,7 +25,7 @@ from typing import Any
 
 import yaml
 
-from .constants import CLASS_MAP_VERSION, PROTOCOL_VERSION
+from .constants import CLASS_MAP_VERSION, PROFILES, PROTOCOL_VERSION, profile_of_protocol
 from .utils import is_commit_sha
 
 KINDS = ("data", "teachers", "weather", "distill", "experiments")
@@ -33,13 +33,18 @@ PRODUCERS = {"data": "weather-kd-data", "teachers": "weather-kd-teachers", "weat
              "distill": "weather-kd-distill", "experiments": "weather-kd-experiments"}
 UPSTREAM = {"data": [], "teachers": ["data"], "weather": ["data"], "distill": ["data", "teachers", "weather"],
             "experiments": ["data", "teachers", "weather", "distill"]}
-HANDOFF_NAME = "handoff-{kind}-v4.yaml"
+HANDOFF_NAME = "handoff-{kind}-v4.yaml"   # v4 name; use handoff_name(kind, profile) for any profile
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PLACEHOLDER = re.compile(r"<[^>]*>|^\s*$|^(main|master|head|latest)$", re.I)
 
 
 class HandoffError(ValueError):
     pass
+
+
+def handoff_name(kind: str, profile_name: str = "v4") -> str:
+    """``handoff-<kind>-v4.yaml`` / ``handoff-<kind>-v6.yaml``."""
+    return f"handoff-{kind}-{profile_name}.yaml"
 
 
 def sha256_bytes(b: bytes) -> str:
@@ -58,7 +63,8 @@ def sha256_path(path: str | Path) -> str:
 def build_handoff(kind: str, *, producer_git_commit: str | None, repo_id: str, repo_type: str, revision: str,
                   path_in_repo: str, release_json_sha256: str, files: dict[str, str] | None = None,
                   inputs: dict[str, dict] | None = None, extra: dict | None = None, validated: bool = True,
-                  created_at: str | None = None) -> dict:
+                  created_at: str | None = None, protocol: str = PROTOCOL_VERSION,
+                  class_map: str = CLASS_MAP_VERSION) -> dict:
     """``files`` maps artifact-relative paths (checkpoints, caches, manifests) to their sha256."""
     if kind not in KINDS:
         raise HandoffError(f"unknown handoff kind {kind!r}; choose from {KINDS}")
@@ -67,10 +73,10 @@ def build_handoff(kind: str, *, producer_git_commit: str | None, repo_id: str, r
     h = {
         "handoff_schema": "wkd-handoff-v1",
         "kind": kind,
-        "protocol": PROTOCOL_VERSION,
+        "protocol": protocol,
         "producer": PRODUCERS[kind],
         "producer_git_commit": producer_git_commit,
-        "class_map": CLASS_MAP_VERSION,
+        "class_map": class_map,
         "artifact": {"repo_id": repo_id, "repo_type": repo_type, "revision": revision, "path": path_in_repo,
                      "release_json_sha256": release_json_sha256},
         "files_sha256": dict(sorted((files or {}).items())),
@@ -112,15 +118,21 @@ def load_handoff(path: str | Path) -> dict:
 
 
 # ------------------------------------------------------------------ validation
-def validate_handoff(h: dict, kind: str | None = None, allow_smoke: bool = False) -> list[str]:
-    """Return the list of problems (empty = acceptable as an input of a downstream module)."""
+def validate_handoff(h: dict, kind: str | None = None, allow_smoke: bool = False,
+                     profile_name: str | None = None) -> list[str]:
+    """Return the list of problems (empty = acceptable as an input of a downstream module).
+
+    The protocol must be one of the release profiles (v4, v6) with its own class map; ``profile_name`` requires a
+    specific one."""
     errs: list[str] = []
     if kind and h.get("kind") != kind:
         errs.append(f"handoff kind {h.get('kind')!r} != expected {kind!r}")
-    if h.get("protocol") != PROTOCOL_VERSION:
-        errs.append(f"protocol {h.get('protocol')!r} != {PROTOCOL_VERSION!r}")
-    if h.get("class_map") != CLASS_MAP_VERSION:
-        errs.append(f"class_map {h.get('class_map')!r} != {CLASS_MAP_VERSION!r}")
+    prof = profile_of_protocol(h.get("protocol"))
+    if prof is None or (profile_name and prof != profile_name):
+        want = PROFILES[profile_name]["protocol"] if profile_name else sorted(p["protocol"] for p in PROFILES.values())
+        errs.append(f"protocol {h.get('protocol')!r} != {want!r}")
+    elif h.get("class_map") != PROFILES[prof]["class_map_version"]:
+        errs.append(f"class_map {h.get('class_map')!r} != {PROFILES[prof]['class_map_version']!r}")
     if h.get("validated") is not True:
         errs.append("validated is not true (the producer has not validated this output)")
     smoke = allow_smoke and bool((h.get("extra") or {}).get("smoke"))
@@ -150,8 +162,11 @@ def validate_handoff(h: dict, kind: str | None = None, allow_smoke: bool = False
 
 
 def check_consistent(handoffs: dict[str, dict]) -> list[str]:
-    """Every handoff passed together must agree on the upstream revisions it was built from."""
+    """Every handoff passed together must agree on the protocol and on the upstream revisions it was built from."""
     errs = []
+    protocols = {h.get("protocol") for h in handoffs.values()}
+    if len(protocols) > 1:
+        errs.append(f"handoffs mix protocols {sorted(map(str, protocols))}")
     for kind, h in handoffs.items():
         for up, ref in (h.get("inputs") or {}).items():
             other = handoffs.get(up)
@@ -244,7 +259,7 @@ def publish_handoff(kind: str, artifact_dir: str | Path, receipt: dict, cfg: dic
                     out_path: str | Path, extra: dict | None = None, upload: bool = True,
                     repo_dir: str | Path = ".") -> dict:
     """Build the handoff of an UPLOADED, validated artifact, write it to ``out_path`` and (optionally) upload it
-    next to the artifact as ``<path>/handoff-<kind>-v4.yaml``.
+    next to the artifact as ``<path>/handoff-<kind>-<profile>.yaml``.
 
     ``receipt`` is the ``upload_folder`` result ({repo_id, revision, path, repo_type}).  Refuses a dry-run
     receipt, a dirty or uncommitted producer repository and a missing release.json.
@@ -266,19 +281,21 @@ def publish_handoff(kind: str, artifact_dir: str | Path, receipt: dict, cfg: dic
             if f.is_file():
                 files[f.relative_to(artifact_dir).as_posix()] = sha256_path(f)
     inputs = {k: v for k, v in (cfg.get("_handoffs") or {}).items() if k in UPSTREAM[kind]}
+    prof_name = (cfg.get("data") or {}).get("profile", "v4")
+    prof = PROFILES[prof_name]
     uploaded = bool(receipt.get("revision"))
     h = build_handoff(kind, producer_git_commit=commit, repo_id=receipt.get("repo_id") if uploaded else "local",
                       repo_type=receipt.get("repo_type", "dataset"), revision=receipt.get("revision") or "local",
                       path_in_repo=receipt.get("path") or "", release_json_sha256=sha256_path(rel), files=files,
-                      inputs=inputs, extra=extra)
-    errs = validate_handoff(h, kind, allow_smoke=smoke)
+                      inputs=inputs, extra=extra, protocol=prof["protocol"], class_map=prof["class_map_version"])
+    errs = validate_handoff(h, kind, allow_smoke=smoke, profile_name=prof_name)
     if errs:
         raise HandoffError("refusing to publish an invalid handoff: " + "; ".join(errs))
     out_path = write_handoff(out_path, h)
     if upload and not smoke:
         from huggingface_hub import HfApi
 
-        dest = "/".join(x for x in (receipt.get("path") or "", HANDOFF_NAME.format(kind=kind)) if x)
+        dest = "/".join(x for x in (receipt.get("path") or "", handoff_name(kind, prof_name)) if x)
         HfApi().upload_file(path_or_fileobj=str(out_path), path_in_repo=dest, repo_id=receipt["repo_id"],
                             repo_type=receipt.get("repo_type", "dataset"),
                             commit_message=f"handoff {kind} -> artifact @ {receipt['revision'][:12]}")

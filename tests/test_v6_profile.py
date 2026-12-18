@@ -71,3 +71,19 @@ def test_check_profile_on_fixture(mirror):
     with pytest.raises(IncompatibleReleaseError):
         rel.check_profile("v6", 640)                  # but a real v6 check refuses it
     assert rel.teacher_partitions == profile("v4")["teacher_partitions"]
+
+
+def test_v6_handoff():
+    from wkd_data.handoff import build_handoff, check_consistent, handoff_name, validate_handoff
+
+    sha = "a" * 40
+    kw = dict(producer_git_commit=sha, repo_id="org/repo", repo_type="dataset", revision=sha,
+              path_in_repo="releases/data-v6", release_json_sha256="b" * 64)
+    h6 = build_handoff("data", protocol="weather-kd-protocol-v6", class_map="car2-v1", **kw)
+    assert validate_handoff(h6, "data") == [] and validate_handoff(h6, "data", profile_name="v6") == []
+    assert validate_handoff(h6, "data", profile_name="v4")                    # wrong profile refused
+    assert validate_handoff({**h6, "class_map": "bdd10-v1"}, "data")         # class map must match the protocol
+    h4 = build_handoff("data", **kw)
+    assert h4["protocol"] == "weather-kd-protocol-v4" and validate_handoff(h4, "data") == []
+    assert check_consistent({"data": h6, "teachers": {**h4, "kind": "teachers", "inputs": {}}})
+    assert handoff_name("data", "v6") == "handoff-data-v6.yaml"
