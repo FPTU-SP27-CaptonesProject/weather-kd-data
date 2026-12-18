@@ -4,6 +4,27 @@
 published, validated `data-v4` release and its handoff is here.
 Vast.ai details: [docs/VASTAI.md](docs/VASTAI.md). Handoff contract: [docs/HANDOFF.md](docs/HANDOFF.md).
 
+## 0. data-v6 (protocol v6) — read-only profile
+
+`data-v6` is **not built by this module**. It is built by the WAMTD hub (`tools/datasets`: `wkd_datasets.split`,
+`fogsynth`, `release_v6`) and published in the same processed repo under `releases/data-v6` (tag `data-v6`).
+This module only reads it:
+
+- `wkd_data.constants.PROFILES["v6"]`: protocol `weather-kd-protocol-v6`, class map `car2-v1`
+  (`Car`, `LargeVehicle`), manifest schema `wkd-manifest-v6`, sources bdd100k / soda10m / stf / muses (pools)
+  and acdc (test only), teacher partitions `teacher_{benign,rain,snow,fog}`, student partition `student`,
+  box-aware synthetic fog (`fog_variant: box_depth`, `synthetic_method: box_fog`, train only), no mixed weather.
+- `DataRelease.check_profile("v6", input_size, allow_fixture)` replaces `check_compat(CLASS_MAP_VERSION, ...)`
+  in a module that reads `data.profile` from its config; `DataRelease.teacher_partitions` replaces
+  `POOL_BRANCH` lookups. The smoke fixture is still a v4 release and stands in for any profile with
+  `allow_fixture=True`.
+- `wkd_data.schema.validate_row_v6` / `validate_rows(rows, "v6")` check v6 rows.
+- Manifests: `teacher_{benign,rain,snow,fog}_{train,val}`, `student_{train,val}`,
+  `weather_multilabel_{train,val}`, `test_{benign,rain,snow,fog}`, `test_acdc_{fog,night,rain,snow}`,
+  `test_bdd_undefined`, `test_compound_weather_real`.
+
+The v4 builder below is unchanged.
+
 ## 1. Purpose and scope
 
 Builds the audited, versioned, **self-contained** `data-v4` release that every other module consumes. It also

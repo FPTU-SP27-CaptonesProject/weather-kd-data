@@ -202,3 +202,83 @@ def validate_row(row: dict, num_classes: int = len(CLASSES)) -> None:
             raise SchemaError(f"{sid}: synthetic_method {row['synthetic_method']!r} != {SYNTHETIC_METHODS[row['fog_variant']]!r}")
         if row["parent_source_id"] != row["source_image_id"]:
             raise SchemaError(f"{sid}: parent_source_id must be the source image id")
+
+
+# ------------------------------------------------------------------ wkd-manifest-v6 (data-v6, read only)
+V6_EXTRA_FIELDS: dict[str, type | tuple] = {"group": str, "pool": str, "class_map_version": str}
+V6_BOX_FOG_FIELDS: dict[str, type | tuple] = {
+    "visibility_m": (int, float), "beta": float, "atmospheric_light_rgb": list, "t_ref": float, "d_ref_m": float,
+}
+
+
+def validate_row_v6(row: dict) -> None:
+    """A data-v6 row: the v4 keys plus ``group`` / ``pool`` / ``class_map_version``; 2 classes; pools are the v6
+    source partitions; the only synthetic asset is box-aware fog of a clear parent (``box_depth`` / ``box_fog``)."""
+    from .constants import CONDITION_MULTIHOT, profile
+
+    p = profile("v6")
+    sid = row.get("sample_id", "<no id>")
+    for key, typ in {**REQUIRED_FIELDS, **V6_EXTRA_FIELDS}.items():
+        if key not in row:
+            raise SchemaError(f"{sid}: missing field {key!r}")
+        if not isinstance(row[key], typ):
+            raise SchemaError(f"{sid}: field {key!r} has type {type(row[key]).__name__}")
+    if row["class_map_version"] != p["class_map_version"]:
+        raise SchemaError(f"{sid}: class map {row['class_map_version']!r}")
+    if row["source_dataset"] not in p["source_datasets"]:
+        raise SchemaError(f"{sid}: bad source_dataset {row['source_dataset']!r}")
+    if row["split"] not in SPLITS:
+        raise SchemaError(f"{sid}: bad split {row['split']!r}")
+    if len(row["boxes"]) != len(row["labels"]):
+        raise SchemaError(f"{sid}: {len(row['boxes'])} boxes vs {len(row['labels'])} labels")
+    w, h = row["width"], row["height"]
+    for box, lab in zip(row["boxes"], row["labels"]):
+        if not (0 <= lab < len(p["classes"])):
+            raise SchemaError(f"{sid}: label {lab} outside class map")
+        x1, y1, x2, y2 = box
+        if not (0 <= x1 < x2 <= w + 1e-3 and 0 <= y1 < y2 <= h + 1e-3):
+            raise SchemaError(f"{sid}: invalid box {box} for image {w}x{h}")
+    part, branch = row["source_partition"], row["role_branch"]
+    expected = ("teacher" if part in p["teacher_partitions"] else "student" if part in p["student_partitions"]
+                else "test" if part in p["test_partitions"] else None)
+    if expected is None:
+        raise SchemaError(f"{sid}: bad source_partition {part!r}")
+    if branch != expected:
+        raise SchemaError(f"{sid}: role_branch {branch} does not match partition {part}")
+    if (branch == "test") != (row["split"] == "test"):
+        raise SchemaError(f"{sid}: split {row['split']} in branch {branch}")
+    wp = row["weather_protocol"]
+    if wp not in CONDITION_MULTIHOT or row["weather_multihot"] != CONDITION_MULTIHOT[wp]:
+        raise SchemaError(f"{sid}: weather_protocol {wp!r} / multihot {row['weather_multihot']}")
+    if branch != "test" and ("+" in wp or wp == "undefined"):
+        raise SchemaError(f"{sid}: {wp} outside the test branch")
+    if branch == "teacher" and part != f"teacher_{wp}":
+        raise SchemaError(f"{sid}: {wp} row in {part}")
+    if row["image_id"] != row["sample_id"] or row["asset_id"] != row["sample_id"]:
+        raise SchemaError(f"{sid}: image_id/asset_id must mirror sample_id")
+    if not row["label_path"].endswith(".txt") or row["image_path"].startswith("zip:"):
+        raise SchemaError(f"{sid}: bad image_path/label_path")
+    if not row["is_synthetic"]:
+        if row["asset_type"] != "original" or row["synthetic_method"] is not None or row["parent_source_id"] is not None:
+            raise SchemaError(f"{sid}: an original row must have asset_type=original, no synthetic_method/parent")
+        return
+    for key, typ in {**SYNTHETIC_FIELDS, **V6_BOX_FOG_FIELDS}.items():
+        if key not in row:
+            raise SchemaError(f"{sid}: synthetic row missing {key!r}")
+        if not isinstance(row[key], typ):
+            raise SchemaError(f"{sid}: synthetic field {key!r} has type {type(row[key]).__name__}")
+    if row["asset_type"] != "synthetic" or row["synthetic_kind"] != "fog" or wp != "fog":
+        raise SchemaError(f"{sid}: v6 synthetic rows are fog assets")
+    if p["fog_variants"].get(row["fog_variant"]) != row["synthetic_method"]:
+        raise SchemaError(f"{sid}: fog_variant {row['fog_variant']!r} / synthetic_method {row['synthetic_method']!r}")
+    if row["split"] != "train" or row["parent_source_id"] is None:
+        raise SchemaError(f"{sid}: synthetic fog only in train, with a parent")
+
+
+def validate_rows(rows, profile_name: str = "v4") -> int:
+    """Validate manifest rows against a profile; returns the row count."""
+    fn = validate_row_v6 if profile_name == "v6" else validate_row
+    n = 0
+    for n, r in enumerate(rows, 1):
+        fn(r)
+    return n
