@@ -144,3 +144,45 @@ PREPROCESSING = {
 }
 
 DEFAULT_SEED = 2027
+
+# ------------------------------------------------------------------ release profiles (v4, v6)
+# The constants above are protocol v4 (data-v4, built by this module).  data-v6 (protocol v6, 2 classes, real
+# adverse-weather pools from BDD100K + SODA10M + STF + MUSES, ACDC test only, box-aware synthetic fog) is built
+# by the WAMTD hub (tools/datasets: wkd_datasets.split, fogsynth, release_v6) and only READ here.  Downstream
+# modules pick a profile in their config (``data.profile``) and check the pinned release against it.
+V6_CLASSES: list[str] = ["Car", "LargeVehicle"]
+V6_TEACHER_PARTITIONS = ["teacher_benign", "teacher_rain", "teacher_snow", "teacher_fog"]
+V6_TEST_PARTITIONS = ["test_benign", "test_rain", "test_snow", "test_fog", "test_acdc", "test_bdd_undefined",
+                      "test_compound_weather_real"]
+PROFILES: dict[str, dict] = {
+    "v4": {
+        "release_name": DATA_RELEASE_NAME, "protocol": PROTOCOL_VERSION, "class_map_version": CLASS_MAP_VERSION,
+        "manifest_schema": MANIFEST_SCHEMA_VERSION, "classes": CLASSES,
+        "source_datasets": ["bdd100k", "acdc"],
+        "teacher_partitions": sorted(p for p, b in POOL_BRANCH.items() if b == "teacher"),
+        "student_partitions": sorted(STUDENT_POOLS), "test_partitions": [TEST_POOL],
+        "fog_variants": {v: SYNTHETIC_METHODS[v] for v in FOG_VARIANTS}, "mixed_conditions": MIXED_CONDITIONS,
+    },
+    "v6": {
+        "release_name": "data-v6", "protocol": "weather-kd-protocol-v6", "class_map_version": "car2-v1",
+        "manifest_schema": "wkd-manifest-v6", "classes": V6_CLASSES,
+        "source_datasets": ["bdd100k", "acdc", "soda10m", "stf", "muses"],
+        "teacher_partitions": V6_TEACHER_PARTITIONS, "student_partitions": ["student"],
+        "test_partitions": V6_TEST_PARTITIONS,
+        "fog_variants": {"box_depth": "box_fog"},      # box-aware depth fog of clear parents (recipe box-fog-v1)
+        "mixed_conditions": [],                        # no synthetic rain+fog / snow+fog in v6
+    },
+}
+# Real compound-weather test rows (STF images tagged with two conditions) exist only as a test set in v6.
+CONDITION_MULTIHOT.setdefault("rain+snow", [0, 1, 0, 1])
+
+
+def profile(name: str) -> dict:
+    """The release profile ``name`` (``v4`` or ``v6``)."""
+    if name not in PROFILES:
+        raise KeyError(f"unknown data profile {name!r}; known: {sorted(PROFILES)}")
+    return PROFILES[name]
+
+
+def profile_of_protocol(protocol: str | None) -> str | None:
+    return next((k for k, p in PROFILES.items() if p["protocol"] == protocol), None)

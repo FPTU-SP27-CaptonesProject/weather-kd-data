@@ -196,6 +196,33 @@ class DataRelease:
         if errs:
             raise IncompatibleReleaseError("; ".join(errs))
 
+    @property
+    def profile(self) -> str | None:
+        """``v4`` / ``v6`` from the release protocol (None for an unknown protocol)."""
+        from .constants import profile_of_protocol
+
+        return profile_of_protocol(self.release.get("protocol"))
+
+    def check_profile(self, name: str, input_size: int | None = None, allow_fixture: bool = False) -> None:
+        """``check_compat`` against a release profile (``data.profile`` in a module config).
+
+        The smoke fixture is a protocol-v4 release; with ``allow_fixture`` it stands in for any profile (smoke
+        tests only check plumbing, and every module reads classes / num_classes from the release itself)."""
+        from .constants import profile as get_profile
+
+        p = get_profile(name)
+        if self.is_fixture and allow_fixture:
+            p = get_profile(self.profile or "v4")
+        self.check_compat(p["class_map_version"], input_size=input_size, manifest_schema=p["manifest_schema"],
+                          allow_fixture=allow_fixture, protocol=p["protocol"])
+
+    @property
+    def teacher_partitions(self) -> list[str]:
+        """Source partitions of the teacher branch (release.json, else the profile)."""
+        from .constants import profile as get_profile
+
+        return list(self.release.get("teacher_partitions") or get_profile(self.profile or "v4")["teacher_partitions"])
+
     # ------------------------------------------------------------ manifests
     def manifest(self, name: str, limit: int | None = None) -> list[dict]:
         if name not in self._manifests:

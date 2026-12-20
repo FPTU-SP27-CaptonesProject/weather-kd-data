@@ -119,7 +119,7 @@ def resolve_config(args: argparse.Namespace) -> dict:
 
 
 def apply_input_locks(cfg: dict, paths: list[str]) -> dict:
-    """Validate every handoff (protocol v4, immutable revisions, validated, mutually consistent) and pin the
+    """Validate every handoff (protocol of data.profile, immutable revisions, validated, mutually consistent) and pin the
     config to it.  Raises SystemExit with every problem listed."""
     from .handoff import apply_handoff, check_consistent, expand_nested, load_input_lock, validate_handoff
 
@@ -130,7 +130,9 @@ def apply_input_locks(cfg: dict, paths: list[str]) -> dict:
         sets.update(s)
     by_kind = expand_nested(hs)
     smoke = bool(cfg.get("smoke"))
-    errs = [f"{k}: {e}" for k, h in by_kind.items() for e in validate_handoff(h, k, allow_smoke=smoke)]
+    prof = None if smoke else (cfg.get("data") or {}).get("profile", "v4")   # handoffs must match data.profile
+    errs = [f"{k}: {e}" for k, h in by_kind.items()
+            for e in validate_handoff(h, k, allow_smoke=smoke, profile_name=prof)]
     errs += check_consistent(by_kind)
     if errs:
         raise SystemExit("input lock rejected:" + "".join(f"\n  - {e}" for e in errs))
