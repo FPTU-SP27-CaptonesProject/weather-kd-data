@@ -5,10 +5,9 @@ Quy trình: **thêm video → cắt ảnh → vẽ box sẵn bằng model (tuỳ
 
 ## Cài app
 
-Tải bản cho máy của bạn từ lần chạy mới nhất của workflow
-[video-labeler](https://github.com/FPTU-SP27-CaptonesProject/weather-kd-data/actions/workflows/video-labeler.yml) (mục Artifacts, cần
-đăng nhập GitHub), giải nén, rồi làm theo `HUONG-DAN.txt`. Không cần cài Python. App chưa có chữ ký của Apple và Microsoft nên lần đầu
-mở sẽ có cảnh báo; `HUONG-DAN.txt` chỉ cách mở.
+Tải bản cho máy của bạn ở trang [Releases](https://github.com/FPTU-SP27-CaptonesProject/weather-kd-data/releases) (tên bắt đầu bằng
+"Weather Labeler"), giải nén, rồi làm theo `HUONG-DAN.txt`. Không cần cài Python. App chưa có chữ ký của Apple và Microsoft nên lần đầu
+mở sẽ có cảnh báo; `HUONG-DAN.txt` chỉ cách mở. Để phát hành bản mới, đẩy tag `weather-labeler-v<số>`.
 
 Mọi dữ liệu nằm trong `WeatherLabeler-data/` cạnh app: `results/` (kết quả), `models/`, `videos/`, `frames/`, `labels.db`, `backups/`
 (sao lưu nhãn mỗi lần mở app, giữ 10 bản). Khi cập nhật app, giữ lại thư mục này.

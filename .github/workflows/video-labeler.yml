@@ -3,6 +3,7 @@ name: video-labeler
 on:
   push:
     paths: ["tools/video_labeler/**", "!tools/video_labeler/README.md", ".github/workflows/video-labeler.yml"]
+    tags: ["weather-labeler-v*"]        # a tag also publishes a release with direct download links
   workflow_dispatch:
 permissions:
   contents: read
@@ -62,3 +63,26 @@ jobs:
           path: tools/video_labeler/out/${{ matrix.name }}.zip
           compression-level: 0
           if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/weather-labeler-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'NOTES'
+          App cắt và gán nhãn video thời tiết. Tải bản cho máy của bạn, giải nén, rồi đọc `HUONG-DAN.txt`.
+
+          - **WeatherLabeler-Mac.zip**: Mac chip Apple (M1 trở lên)
+          - **WeatherLabeler-Windows.zip**: Windows 10, 11
+          NOTES
+          gh release create "$GITHUB_REF_NAME" out/*.zip --verify-tag --latest=false \
+            --title "Weather Labeler ${GITHUB_REF_NAME#weather-labeler-}" --notes-file notes.md
