@@ -156,8 +156,9 @@ def test_models_and_prelabel(ws, cut, monkeypatch, tmp_path):
 
     monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=YOLO))
     a, b, c = [f["id"] for f in ws.list_frames()]
-    ws.update_frames([a], {"boxes": []})                   # a person emptied it
-    ws.update_frames([b], {"status": "done"})
+    ws.update_frames([a, b, c], {"status": "todo"})        # photos kept
+    ws.update_frames([a], {"boxes": [BOX]})
+    ws.update_frames([b], {"status": "cut"})
     for n in ("m.pt", "broken.pt"):
         (tmp_path / n).write_bytes(b"x")
     ws.add_model(vl.Job(), str(tmp_path / "m.pt"))
@@ -167,7 +168,32 @@ def test_models_and_prelabel(ws, cut, monkeypatch, tmp_path):
     assert m["mapping"] == {"2": 0, "7": 1} and [p.name for p in (ws.root / "models").iterdir()] == ["m.pt"]
     ws.prelabel(vl.Job(), "m.pt")
     fr = {f["id"]: f["boxes"] for f in ws.list_frames()}
-    assert fr[a] == [] and fr[b] == [] and fr[c][0]["cls"] == 1 and fr[c][0]["src"] == "model"
+    assert [x["src"] for x in fr[a]] == ["human"] and fr[b] == [] and fr[c][0]["cls"] == 1 and fr[c][0]["src"] == "model"
+    ws.update_frames([c], {"boxes": []})                   # a person deleted what the model drew: stays empty
+    with pytest.raises(vl.UserError):
+        ws.prelabel(vl.Job(), "m.pt")
+    ws.update_frames([b], {"status": "done"})              # approved by mistake before any model ran, then reopened
+    ws.update_frames([b], {"status": "todo"})
+    ws.prelabel(vl.Job(), "m.pt")
+    fr = {f["id"]: f["boxes"] for f in ws.list_frames()}
+    assert len(fr[b]) == 1 and fr[c] == []
+
+
+def test_upgrade_splits_photo_and_label_approval(ws, cut):
+    ws.cut_every(vl.Job(), cut, 1, {})
+    a, b, c, d, e, _ = [f["id"] for f in ws.list_frames()]
+    ws.update_frames([a, c, d], {"status": "todo"})
+    ws.update_frames([b, c], {"status": "done"})
+    ws.update_frames([c, d], {"boxes": [BOX]})
+    ws.update_frames([e], {"status": "rejected"})
+    with ws.db() as db:
+        db.execute("PRAGMA user_version=0")
+        db.execute("UPDATE frames SET status='todo' WHERE status='cut'")       # 1.2 had no such state
+    for _ in range(2):                                     # the second start changes nothing
+        ws = vl.Workspace(ws.root)
+        fr = [f["status"] for f in ws.list_frames()]
+        assert fr == ["cut", "todo", "done", "todo", "rejected", "cut"]
+    assert ws.list_frames()[1]["touched"] == 0
 
 
 def test_guess_mapping():
@@ -199,7 +225,7 @@ def test_upgrade_from_two_classes(ws, cut):
     got, names = ws.merge({**row(b), "boxes": json.dumps([found[1]]), "prelabel": "x.pt"}, [found[0]], {0: 0}, "m.pt")
     assert [x["cls"] for x in got] == [2, 0] and names == "x.pt + m.pt"                        # two models combined
     ws.update_frames([a, b], {"status": "done"})
-    ws.update_frames([b], {"status": "todo"})              # approved without edits, then reopened: still the person's
+    ws.update_frames([b], {"boxes": [BOX], "status": "todo"})   # approved, then reopened: still the person's
     fr = {f["id"]: f for f in ws.list_frames()}
     assert fr[a]["nclasses"] == 4 and ws.merge(row(b), found, {0: 0, 1: 2}, "m.pt") is None
 
@@ -263,3 +289,52 @@ def test_upgrade_marks_without_tags(ws, cut):
         c.execute("INSERT INTO marks VALUES(?, 700)", (cut,))
     new = vl.Workspace(ws.root)
     assert new.marks(cut) == [{"ms": 700, "weather": "", "timeofday": ""}] and len(new.list_frames()) == 3
+
+
+def test_photos_from_disk(ws, cut, tmp_path):
+    from PIL import Image
+
+    im = Image.effect_noise((500, 300), 60).convert("RGB")
+    exif = im.getexif()
+    exif[0x112] = 6                                        # phone held upright
+    im.save(tmp_path / "a.jpg", exif=exif)
+    im.save(tmp_path / "b.jpg")
+    im.convert("RGBA").save(tmp_path / "c.png")
+    (tmp_path / "bad.png").write_bytes(b"x")
+    with pytest.raises(vl.UserError):
+        ws.add_image(tmp_path / "bad.png", "bad.png")
+    assert len(ws.list_videos()) == 1                      # a broken photo leaves no empty source
+    src = ws.add_image(tmp_path / "a.jpg", "mưa.jpg")["id"]
+    assert not ws.add_image(tmp_path / "a.jpg", "again.jpg", src)["added"]
+    for n in ("b.jpg", "c.png"):
+        assert ws.add_image(tmp_path / n, n, src) == {"id": src, "added": True}
+    with pytest.raises(vl.UserError):
+        ws.add_image(tmp_path / "b.jpg", "b.jpg", cut)     # not into a video
+    fr = [f for f in ws.list_frames() if f["video_id"] == src]
+    assert [(f["name"], f["width"], f["height"], f["status"]) for f in fr] == [
+        ("mưa.jpg", 300, 500, "cut"), ("b.jpg", 500, 300, "cut"), ("c.png", 500, 300, "cut")]
+    for f in fr:
+        with Image.open(ws.image(f)) as got:
+            assert got.size == (f["width"], f["height"]) and not got.getexif() and ws.thumb(f).is_file()
+    assert ws.image(fr[1]).read_bytes() == (tmp_path / "b.jpg").read_bytes()
+    ws.update_video(src, {"split": "train"})
+    ws.update_frames([fr[0]["id"]], {"status": "done", "weather": "rain"})
+    ws.export(vl.Job())
+    out, = (ws.root / "results").iterdir()
+    row, = map(json.loads, (out / "manifest.jsonl").read_text("utf-8").splitlines())
+    assert row["provenance"]["file"] == "mưa.jpg" and row["provenance"]["time_s"] is None
+    assert vl.re.fullmatch(r"[\w-]+\.jpg", Path(row["image_path"]).name)
+    ws.delete_video(src, keep_frames=False)
+    assert ws.root.is_dir() and (tmp_path / "a.jpg").is_file() and [v["id"] for v in ws.list_videos()] == [cut]
+
+
+def test_upgrade_real_1_2_database(ws, cut, tmp_path):
+    """Open a workspace written by the released 1.2 code."""
+    with ws.db() as c:
+        for t, k in (("videos", "kind"), ("frames", "name")):
+            c.execute(f"ALTER TABLE {t} DROP COLUMN {k}")
+        c.execute("PRAGMA user_version=0")
+        c.execute("UPDATE frames SET status='done', touched=1")
+    new = vl.Workspace(ws.root)
+    assert [(f["status"], f["touched"], f["name"]) for f in new.list_frames()] == [("todo", 0, "")] * 3
+    assert new.list_videos()[0]["kind"] == "video" and new.list_videos()[0]["exists"]

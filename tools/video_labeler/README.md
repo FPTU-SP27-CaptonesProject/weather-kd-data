@@ -1,7 +1,7 @@
 # Weather Labeler
 
 App cắt và gán nhãn video thời tiết cho macOS (chip Apple) và Windows. Chạy hoàn toàn trên máy, không gửi dữ liệu đi đâu.
-Quy trình: **thêm video → cắt ảnh → vẽ box sẵn bằng model (tuỳ chọn) → duyệt và sửa → lưu và xem kết quả**.
+Quy trình: **thêm video rồi cắt, hoặc kéo ảnh có sẵn vào → duyệt ảnh → chạy model → duyệt nhãn → lưu và xem kết quả**.
 
 ## Cài app
 
@@ -18,7 +18,7 @@ Dùng cho Mac chip Intel, Linux, hoặc khi sửa code. Cần Python 3.9 trở l
 
 ```bash
 cd tools/video_labeler
-pip install imageio-ffmpeg && python3 labeler.py          # chạy trong trình duyệt, đủ mọi phần trừ chạy model
+pip install imageio-ffmpeg pillow && python3 labeler.py          # chạy trong trình duyệt, đủ mọi phần trừ chạy model
 pip install -r requirements-app.txt && python3 app.py     # cửa sổ riêng, có chạy model (cần Python 3.10 trở lên)
 ```
 
@@ -26,19 +26,22 @@ pip install -r requirements-app.txt && python3 app.py     # cửa sổ riêng, c
 
 1. **Video.** Bấm "Chọn video". App dùng file tại chỗ, không sao chép. Nếu tải bằng `yt-dlp --write-info-json`, app tự điền tên,
    kênh, link và giấy phép. App không tự tải video từ YouTube; chỉ dùng video được phép.
-2. **Cắt ảnh.** Có hai cách, dùng chung được cho một video và cắt lại không làm mất nhãn cũ:
+   Ảnh có sẵn: kéo ảnh hoặc cả thư mục vào cửa sổ app (JPG, PNG, WebP, BMP, TIFF). App chép ảnh vào, xoay đúng chiều, bỏ EXIF và bỏ
+   qua ảnh trùng. Mỗi lần kéo là một nguồn riêng, có kênh và tập riêng như video.
+   **Cắt ảnh** từ video có hai cách, dùng chung được cho một video và cắt lại không làm mất nhãn cũ:
    - **Tự động:** chọn khoảng từ lúc nào đến lúc nào (mặc định cả video), rồi cứ N giây cắt một ảnh. Các chỗ sẽ cắt hiện sẵn trên
      thanh thời gian. Video có đoạn ngày, đoạn đêm thì cắt từng khoảng, mỗi khoảng ghi thời tiết và thời điểm riêng.
    - **Tự đánh dấu:** xem video, bấm `M` ở mỗi chỗ muốn lấy ảnh, rồi bấm cắt. Mỗi dấu giữ thời tiết và thời điểm đang chọn
      lúc bấm; đổi lựa chọn chỉ ảnh hưởng các dấu sau. Dấu được lưu lại nếu đóng tool giữa chừng.
-3. **Model (tuỳ chọn).** Ở tab Model, thêm file `.pt` của Ultralytics (teacher của nhóm) hoặc tải model mẫu COCO. App tự ghép lớp về
+2. **Duyệt ảnh.** Giữ ảnh dùng được, bỏ ảnh hỏng: bấm ngay trên từng ảnh, chọn nhiều ảnh, hoặc xem lớn rồi dùng `Enter` và `X`.
+3. **Chạy model (tuỳ chọn).** Chỉ chạy trên ảnh đã giữ. Thêm file `.pt` của Ultralytics (teacher của nhóm) hoặc tải model mẫu COCO. App tự ghép lớp về
    4 nhãn của app, sửa được bằng tay. Teacher v4 (10 lớp BDD100K) vẽ được cả đèn và biển báo; teacher v6 chỉ biết xe; YOLO mẫu biết
-   đèn và biển Stop. Chạy lần lượt hai model thì mỗi model chỉ thay các lớp nó biết. Sang tab Ảnh, lọc hoặc chọn ảnh rồi bấm "Vẽ box sẵn". Ảnh đã có người sửa không bao giờ bị
+   đèn và biển Stop. Chạy lần lượt hai model thì mỗi model chỉ thay các lớp nó biết. Bấm vào ảnh để chọn, hoặc không chọn gì để chạy mọi ảnh model chưa chạy, rồi bấm "Chạy model". Ảnh đã có người sửa không bao giờ bị
    ghi đè. App chạy model bằng CPU. Muốn dùng GPU, chép cả thư mục dữ liệu sang máy đó rồi chạy
    `python3 labeler.py prelabel --workspace <thư mục> --weights <file.pt>`, làm **trước** khi bắt đầu sửa nhãn.
-4. **Sửa nhãn.** Tự lưu sau mỗi thay đổi. `Enter` duyệt và sang ảnh sau, `X` bỏ ảnh, `1` Car, `2` LargeVehicle, `3` TrafficLight, `4` TrafficSign, `5` vùng bỏ qua,
+4. **Duyệt nhãn.** Tự lưu sau mỗi thay đổi. `Enter` duyệt và sang ảnh sau, `X` bỏ ảnh, `1` Car, `2` LargeVehicle, `3` TrafficLight, `4` TrafficSign, `5` vùng bỏ qua,
    `K` box khó. Nút "Hoàn tác" cạnh một box lùi riêng box đó; `Ctrl/⌘ Z` lùi thay đổi gần nhất của cả ảnh. Danh sách phím đầy đủ nằm ở cuối cột bên phải.
-5. **Kết quả.** Lưu các ảnh đã duyệt, có thời tiết và video đã chọn tập, rồi xem lại ngay trong app theo tập và thời tiết.
+5. **Kết quả.** Lưu các ảnh đã duyệt nhãn, có thời tiết và video đã chọn tập, rồi xem lại ngay trong app theo tập và thời tiết.
 
 ## File kết quả
 

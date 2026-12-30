@@ -57,8 +57,8 @@ class Api:
 
     def pick(self, kind: str) -> list[str]:
         import webview
-        types = ("Model YOLO (*.pt)",) if kind == "model" else (
-            "Video (" + ";".join("*" + e for e in sorted(core.VIDEO_EXT)) + ")", "All files (*.*)")
+        name, ext = {"model": ("Model YOLO", {".pt"}), "image": ("Images", core.IMAGE_EXT), "video": ("Video", core.VIDEO_EXT)}[kind]
+        types = (f"{name} (" + ";".join("*" + e for e in sorted(ext)) + ")", *([] if kind == "model" else ["All files (*.*)"]))
         got = webview.windows[0].create_file_dialog(webview.FileDialog.OPEN, allow_multiple=kind != "model", file_types=types)
         return list(got or [])
 
@@ -146,6 +146,11 @@ def self_test(out: Path) -> int:
             vid = call("POST", "/api/videos", {"path": str(clip)})["id"]
             steps = report["steps"]
             steps["cut"] = job("/api/cut", {"video": vid, "every": 2, "tags": {"weather": "rain"}})
+            got = call("POST", "/api/images", {"path": str(photo)})                      # Pillow is in the package
+            steps["photo"] = got["added"]
+            call("DELETE", f"/api/videos/{got['id']}", {})
+            ids = [f["id"] for f in call("GET", "/api/state")["frames"]]
+            call("POST", "/api/frames", {"ids": ids, "set": {"status": "todo"}})        # keep the photos
             steps["model"] = job("/api/models", {"sample": "yolo26n.pt"})
             steps["prelabel"] = job("/api/prelabel", {"model": "yolo26n.pt"})
             frames = call("GET", "/api/state")["frames"]
@@ -157,7 +162,7 @@ def self_test(out: Path) -> int:
             steps["export"] = job("/api/export", {"ignore": "mask"})
             steps["results"] = call("GET", "/api/results")[0]["images"]
             steps["window"] = window_test(url)
-        report["ok"] = steps["results"] == 3 and steps["window"].get("tabs") == 5 and steps["window"].get("native") is True \
+        report["ok"] = steps["results"] == 3 and steps["photo"] and steps["window"].get("tabs") == 5 and steps["window"].get("native") is True \
             and steps["window"].get("shown") == 3
     except Exception:  # noqa: BLE001
         report.update(ok=False, error=traceback.format_exc())

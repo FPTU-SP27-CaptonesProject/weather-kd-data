@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 import webbrowser
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,7 +37,7 @@ OLD_WORKSPACE = Path("~/weather-labels")   # default of the first, script-only v
 SAMPLE_MODELS = {"yolo26n.pt": "nhanh, 6 MB", "yolo26l.pt": "chính xác hơn, 53 MB"}       # COCO checkpoints
 SAMPLE_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/"
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}   # no console flash per ffmpeg call
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 CLASSES = ["Car", "LargeVehicle", "TrafficLight", "TrafficSign"]   # 0 and 1 keep the ids of data-v6 (car2-v1)
 CLASS_MAP = "car2-light-sign-v1"
 IGNORE = -1                                # region where vehicles cannot be told apart
@@ -43,8 +45,9 @@ WEATHER = {"clear": "benign", "rain": "rain", "fog": "fog", "snow": "snow"}   # 
 MULTIHOT = {"benign": [1, 0, 0, 0], "rain": [0, 1, 0, 0], "fog": [0, 0, 1, 0], "snow": [0, 0, 0, 1]}
 TIMEOFDAY = ["daytime", "night", "dawn/dusk"]
 SPLITS = ["train", "val", "test"]
-STATUS = ["todo", "done", "rejected"]
+STATUS = ["cut", "todo", "done", "rejected"]   # just cut -> photo kept, needs labels -> labels approved
 VIDEO_EXT = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 MIN_BOX = 2.0                              # px, same rule as data-v6
 # class names of COCO, BDD100K and the team's own models, compared without case, spaces, - and _
 NAME_TO_CLASS = {"car": 0, "largevehicle": 1, "truck": 1, "bus": 1, "trafficlight": 2, "trafficsign": 3, "stopsign": 3}
@@ -52,12 +55,13 @@ NAME_TO_CLASS = {"car": 0, "largevehicle": 1, "truck": 1, "bus": 1, "trafficligh
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos(
   id TEXT PRIMARY KEY, path TEXT NOT NULL, title TEXT DEFAULT '', channel TEXT DEFAULT '', url TEXT DEFAULT '',
-  license TEXT DEFAULT '', notes TEXT DEFAULT '', split TEXT DEFAULT '', duration REAL DEFAULT 0, created REAL);
+  license TEXT DEFAULT '', notes TEXT DEFAULT '', split TEXT DEFAULT '', duration REAL DEFAULT 0, created REAL,
+  kind TEXT DEFAULT 'video');
 CREATE TABLE IF NOT EXISTS frames(
   id TEXT PRIMARY KEY, video_id TEXT NOT NULL REFERENCES videos(id), t REAL NOT NULL, width INT, height INT,
   status TEXT DEFAULT 'todo', weather TEXT DEFAULT '', severity TEXT DEFAULT '', timeofday TEXT DEFAULT '',
   boxes TEXT DEFAULT '[]', touched INT DEFAULT 0, prelabel TEXT DEFAULT '', updated REAL,
-  nclasses INT DEFAULT 2);
+  nclasses INT DEFAULT 2, name TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS frames_video ON frames(video_id, t);
 CREATE TABLE IF NOT EXISTS marks(video_id TEXT NOT NULL, ms INT NOT NULL, weather TEXT DEFAULT '', timeofday TEXT DEFAULT '',
   PRIMARY KEY(video_id, ms));
@@ -184,7 +188,7 @@ def open_folder(path: Path) -> None:
 class Workspace:
     def __init__(self, root: Path):
         self.root = root.expanduser().resolve()
-        for d in ("videos", "frames", "thumbs", "models", "results", "backups"):
+        for d in ("videos", "frames", "thumbs", "models", "results", "backups", "incoming"):
             (self.root / d).mkdir(parents=True, exist_ok=True)
         self.db_path = self.root / "labels.db"
         if self.db_path.exists():
@@ -199,15 +203,24 @@ class Workspace:
         if "weather" not in {r[1] for r in c.execute("PRAGMA table_info(marks)")}:
             for k in ("weather", "timeofday"):
                 c.execute(f"ALTER TABLE marks ADD COLUMN {k} TEXT DEFAULT ''")
+        # Photos added from disk live in a source of kind 'images'; frames.name is their file name.
+        for table, col, value in (("videos", "kind", "video"), ("frames", "name", "")):
+            if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT DEFAULT '{value}'")
         # 1.0 had two classes. nclasses = how many classes a person looked for in a frame.
-        if "nclasses" in {r[1] for r in c.execute("PRAGMA table_info(frames)")}:
-            return
-        c.execute("ALTER TABLE frames ADD COLUMN nclasses INT DEFAULT 2")
-        c.execute("UPDATE frames SET touched=1 WHERE status='done'")
-        c.execute("UPDATE frames SET nclasses=? WHERE status<>'done' AND touched=0", (len(CLASSES),))
-        for name, classes, mapping in c.execute("SELECT name, classes, mapping FROM models").fetchall():
-            extra = {i: k for i, k in guess_mapping(json.loads(classes)).items() if k >= 2}
-            c.execute("UPDATE models SET mapping=? WHERE name=?", (json.dumps({**json.loads(mapping), **extra}), name))
+        if "nclasses" not in {r[1] for r in c.execute("PRAGMA table_info(frames)")}:
+            c.execute("ALTER TABLE frames ADD COLUMN nclasses INT DEFAULT 2")
+            c.execute("UPDATE frames SET touched=1 WHERE status='done'")
+            c.execute("UPDATE frames SET nclasses=? WHERE status<>'done' AND touched=0", (len(CLASSES),))
+            for name, classes, mapping in c.execute("SELECT name, classes, mapping FROM models").fetchall():
+                extra = {i: k for i, k in guess_mapping(json.loads(classes)).items() if k >= 2}
+                c.execute("UPDATE models SET mapping=? WHERE name=?", (json.dumps({**json.loads(mapping), **extra}), name))
+        # Up to 1.2 one approval covered photo and labels. Approved without any box or model = only the photo was approved.
+        if c.execute("PRAGMA user_version").fetchone()[0] < 3:
+            blank = "boxes='[]' AND COALESCE(prelabel,'')=''"
+            c.execute(f"UPDATE frames SET status='cut' WHERE status='todo' AND touched=0 AND {blank}")
+            c.execute(f"UPDATE frames SET status='todo', touched=0, nclasses=? WHERE status='done' AND {blank}", (len(CLASSES),))
+            c.execute("PRAGMA user_version=3")
 
     @contextmanager
     def db(self):
@@ -241,6 +254,8 @@ class Workspace:
         return dict(r)
 
     def video_file(self, v: dict) -> Path:
+        if v["kind"] == "images":
+            raise UserError("Nguồn này là ảnh có sẵn, không có video để cắt")
         p = Path(v["path"])
         p = p if p.is_absolute() else self.root / p
         if not p.is_file():
@@ -304,7 +319,7 @@ class Workspace:
         for r in rows:
             p = Path(r["path"])
             r["marks"] = self.marks(r["id"])
-            r["in_workspace"] = not p.is_absolute()
+            r["in_workspace"] = r["kind"] == "video" and not p.is_absolute()
             p = p if p.is_absolute() else self.root / p
             r["exists"] = p.is_file()
             r["bytes"] = p.stat().st_size if r["exists"] else 0
@@ -313,7 +328,10 @@ class Workspace:
     def delete_video(self, vid: str, keep_frames: bool) -> None:
         """Only files inside the workspace are removed; a video added by path stays where it is."""
         v = self.video(vid)
-        if not Path(v["path"]).is_absolute():
+        if v["kind"] == "images":
+            if keep_frames:
+                raise UserError("Nguồn này không có file video")
+        elif not Path(v["path"]).is_absolute():
             try:
                 (self.root / v["path"]).unlink(missing_ok=True)
             except PermissionError:            # Windows: the player still holds the file
@@ -360,6 +378,56 @@ class Workspace:
             c.execute("DELETE FROM marks WHERE video_id=?", (vid,))
             c.executemany("INSERT INTO marks(video_id, ms, weather, timeofday) VALUES(?,?,?,?)", [(vid, ms, *t) for ms, t in rows.items()])
 
+    def add_image(self, path: Path, name: str, source: str = "") -> dict:
+        """Copy one photo from disk into ``source`` (empty = a new one, made once a photo is readable).
+
+        Stored as an upright RGB JPEG without EXIF, so every program sees the same pixels and no GPS is exported.
+        """
+        try:
+            from PIL import Image, ImageOps
+        except ImportError:
+            raise UserError("Chưa có Pillow. Chạy: pip install pillow") from None
+        if Path(name).suffix.lower() not in IMAGE_EXT or not path.is_file():
+            raise UserError(f"Không phải file ảnh: {name}")
+        if source and self.video(source)["kind"] != "images":
+            raise UserError("Chỉ thêm ảnh được vào nguồn ảnh có sẵn")
+        digest = hashlib.sha1(path.read_bytes()).hexdigest()[:12]
+        with self.db() as c:
+            if c.execute("SELECT 1 FROM frames WHERE substr(id, -13)=?", ("_" + digest,)).fetchone():
+                return {"id": source, "added": False}
+        try:
+            with Image.open(path) as im:
+                plain = im.format == "JPEG" and im.mode == "RGB" and not im.getexif()
+                img = ImageOps.exif_transpose(im).convert("RGB")
+        except Exception:  # noqa: BLE001 - Pillow raises many kinds for broken files
+            raise UserError(f"Không đọc được ảnh {name}") from None
+        if min(img.size) < 32:
+            raise UserError(f"Ảnh quá nhỏ: {name}")
+        with self.db() as c:
+            if not source:
+                now = time.localtime()
+                base = source = time.strftime("anh_%Y%m%d-%H%M%S", now)
+                n = 2
+                while c.execute("SELECT 1 FROM videos WHERE id=?", (source,)).fetchone():
+                    source, n = f"{base}_{n}", n + 1
+                c.execute("INSERT INTO videos(id,path,title,kind,created) VALUES(?,'',?,'images',?)",
+                          (source, time.strftime("Ảnh thêm %d/%m %H:%M", now), time.time()))
+        f = {"id": f"{source}_{digest}", "video_id": source}
+        for p in (self.image(f), self.thumb(f)):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        if plain:
+            shutil.copyfile(path, self.image(f))
+        else:
+            img.save(self.image(f), "JPEG", quality=95, subsampling=0)
+        small = img.copy()
+        small.thumbnail((384, 384 * 4))
+        small.save(self.thumb(f), "JPEG", quality=85)
+        with self.db() as c:
+            added = c.execute("INSERT OR IGNORE INTO frames(id,video_id,t,width,height,status,updated,nclasses,name) "
+                              "SELECT ?,?,COALESCE(MAX(t),-1)+1,?,?,'cut',?,?,? FROM frames WHERE video_id=?",
+                              (f["id"], source, *img.size, time.time(), len(CLASSES), Path(name).name, source)).rowcount
+        return {"id": source, "added": bool(added)}
+
     def _cut(self, job: "Job", vid: str, points: list) -> str:
         """``points``: (second, tags) pairs."""
         src = self.video_file(self.video(vid))
@@ -382,7 +450,7 @@ class Workspace:
             else:
                 w, h = jpeg_size(self.image(f))
                 with self.db() as c:
-                    c.execute("INSERT INTO frames(id,video_id,t,width,height,weather,timeofday,updated,nclasses) VALUES(?,?,?,?,?,?,?,?,?)",
+                    c.execute("INSERT INTO frames(id,video_id,t,width,height,status,weather,timeofday,updated,nclasses) VALUES(?,?,?,?,?,'cut',?,?,?,?)",
                               (f["id"], vid, t, w, h, tags.get("weather", ""), tags.get("timeofday", ""), time.time(),
                                len(CLASSES)))
                 added += 1
@@ -406,7 +474,7 @@ class Workspace:
         with self.db() as c:
             rows = [dict(r) for r in c.execute(
                 "SELECT f.id,f.video_id,f.t,f.width,f.height,f.status,f.weather,f.timeofday,f.boxes,f.touched,"
-                "f.prelabel,f.nclasses,v.split FROM frames f JOIN videos v ON v.id=f.video_id ORDER BY v.created,f.t")]
+                "f.prelabel,f.nclasses,f.name,v.split FROM frames f JOIN videos v ON v.id=f.video_id ORDER BY v.created,f.t")]
         for r in rows:
             r["boxes"] = json.loads(r["boxes"])
         return rows
@@ -522,7 +590,7 @@ class Workspace:
 
     def prelabel(self, job: "Job", name: str, conf: float = 0.25, imgsz: int = 960, device: str | None = None,
                  ids: list[str] | None = None) -> str:
-        """Draw first boxes on unfinished frames. A person's boxes are never changed.
+        """Draw first boxes on frames whose photo was kept. A person's boxes are never changed.
 
         Untouched frame: boxes of the classes this model knows are replaced, others stay, so two models can be combined.
         Frame edited when the app had fewer classes: only boxes of the newer classes are added, once.
@@ -532,14 +600,14 @@ class Workspace:
             raise UserError("Hãy chọn một model")
         mapping = {int(k): v for k, v in info["mapping"].items()}
         if not mapping:
-            raise UserError("Model này chưa ghép lớp. Vào tab Model để ghép với nhãn của app")
+            raise UserError("Model này chưa ghép lớp. Vào bước 3 để ghép với nhãn của app")
         with self.db() as c:
             rows = [r for r in c.execute("SELECT * FROM frames WHERE status='todo'") if self.merge(r, [], mapping, name)]
         if ids is not None:
             wanted = set(ids)
             rows = [r for r in rows if r["id"] in wanted]
         if not rows:
-            raise UserError("Không có ảnh nào model này vẽ thêm được mà không đụng tới box người đã sửa")
+            raise UserError("Không có ảnh nào để chạy. Model chỉ chạy trên ảnh đã giữ ở bước 2, và không đụng tới box người đã sửa")
         model = load_yolo(self.root / "models" / name)
         job.total, n = len(rows), 0
         for r in rows:
@@ -564,7 +632,7 @@ class Workspace:
     def merge(f, boxes: list[dict], mapping: dict, name: str) -> tuple[list[dict], str] | None:
         """(boxes, model names) after this model ran on frame ``f``; None when it must not touch the frame."""
         old, known = json.loads(f["boxes"]), set(mapping.values())
-        if f["touched"]:
+        if f["touched"] and (old or f["prelabel"]):      # without boxes or a model run there is nothing of theirs to protect
             known = {k for k in known if k >= f["nclasses"]}
             if not known or any(b["cls"] >= f["nclasses"] for b in old):
                 return None
@@ -674,7 +742,7 @@ class Workspace:
                 "difficult": [b["difficult"] for b in boxes], "ignore_boxes": [xyxy(b) for b in ign],
                 "ignore_mode": ignore, "eval_class_ids": None, "group": f"selfvideo:{v['channel'] or v['id']}",
                 "pool": f["weather"], "class_map_version": CLASS_MAP, "reviewed_classes": f["nclasses"],
-                "provenance": {"url": v["url"], "channel": v["channel"], "license": v["license"], "time_s": f["t"],
+                "provenance": {"url": v["url"], "channel": v["channel"], "license": v["license"], "time_s": None if f["name"] else f["t"], "file": f["name"] or None,
                                "prelabel_model": f["prelabel"] or None}})
         if not rows:
             shutil.rmtree(part)
@@ -899,6 +967,13 @@ class Handler(BaseHTTPRequestHandler):
                 except UserError:
                     dst.unlink()
                     raise
+            if method == "PUT" and p == ["api", "upload-image"]:
+                name = re.split(r"[/\\]", q["name"])[-1]
+                tmp = self.upload(f"{uuid.uuid4().hex}{Path(name).suffix}", "incoming", IMAGE_EXT)
+                try:
+                    return self.reply(ws.add_image(tmp, name, q.get("source", "")))
+                finally:
+                    tmp.unlink(missing_ok=True)
             if method == "PUT" and p == ["api", "upload-model"]:
                 if self.jobs.job.running:
                     self.close_connection = True
@@ -906,6 +981,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.jobs.start("model", ws.add_model, str(self.upload(q["name"], "models", {".pt"})))
                 return self.reply(ok)
             d = self.json()
+            if method == "POST" and p == ["api", "images"]:
+                src = Path(d["path"])
+                return self.reply(ws.add_image(src, src.name, d.get("source", "")))
             if method == "POST" and p == ["api", "videos"]:
                 return self.reply({"id": ws.add_video(d["path"])})
             if method == "POST" and p[1] == "videos" and len(p) == 3:
