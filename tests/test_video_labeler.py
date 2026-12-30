@@ -33,7 +33,7 @@ def cut(ws, tmp_path):
     p = clip(tmp_path / "abc.mp4")
     (tmp_path / "abc.info.json").write_text(json.dumps({"title": "T", "channel": "C", "webpage_url": "u", "license": "CC"}))
     vid = ws.add_video(str(p))
-    ws.cut_every(vl.Job(), vid, 2, {"weather": "rain", "severity": "heavy"})
+    ws.cut_every(vl.Job(), vid, 2, {"weather": "rain", "timeofday": "night"})
     return vid
 
 
@@ -42,6 +42,9 @@ BOX = {"x1": 100, "y1": 100, "x2": 200, "y2": 180, "cls": 0}
 
 def test_sample_times():
     assert vl.sample_times(2, 6) == [0, 2, 4] and vl.sample_times(2.5, 6) == [0, 2.5, 5] and vl.sample_times(9, 6) == [0]
+    assert vl.sample_times(2, 5, 1) == [1, 3] and vl.sample_times(0.1, 0.6, 0.3) == [0.3, 0.4, 0.5]
+    with pytest.raises(vl.UserError):
+        vl.sample_times(1, 3, 3)
     for every, duration in ((0, 5), (float("nan"), 5), (1, 0)):
         with pytest.raises(vl.UserError):
             vl.sample_times(every, duration)
@@ -64,15 +67,24 @@ def test_cut_reads_metadata_and_is_repeatable(ws, cut):
     assert [f["t"] for f in fr] == [0, 1, 2, 3, 4, 5] and len(fr[0]["boxes"]) == 1
 
 
+def test_cut_ranges_with_their_own_tags(ws, tmp_path):
+    vid = ws.add_video(str(clip(tmp_path / "r.mp4")))
+    ws.cut_every(vl.Job(), vid, 1, {"timeofday": "daytime"}, 1, 3)
+    ws.cut_every(vl.Job(), vid, 1, {"timeofday": "night"}, 3)          # no end: until the end of the video
+    assert [(f["t"], f["timeofday"]) for f in ws.list_frames()] == [
+        (1, "daytime"), (2, "daytime"), (3, "night"), (4, "night"), (5, "night")]
+
+
 def test_cut_at_marks(ws, cut):
-    ws.set_marks(cut, [3300, 2000, 700, 700, 99000])
-    assert ws.list_videos()[0]["marks"] == [700, 2000, 3300, 99000]
-    msg = ws.cut_marks(vl.Job(), cut, {"weather": "snow"})       # 2 s was cut before, 99 s is past the end
-    assert msg == "Đã thêm 2 ảnh, 1 ảnh đã có từ trước, 1 vị trí không đọc được"
-    assert [(f["t"], f["weather"]) for f in ws.list_frames()] == [(0, "rain"), (.7, "snow"), (2, "rain"), (3.3, "snow"), (4, "rain")]
+    ws.set_marks(cut, [{"ms": 3300, "weather": "snow", "timeofday": "night"}, {"ms": 2000, "weather": "fog"},
+                       {"ms": 700, "weather": "fog"}, {"ms": 700, "weather": "clear"}, {"ms": 99000}])
+    assert [(m["ms"], m["weather"]) for m in ws.list_videos()[0]["marks"]] == [(700, "clear"), (2000, "fog"), (3300, "snow"), (99000, "")]
+    msg = ws.cut_marks(vl.Job(), cut)       # 2 s was cut before, 99 s is past the end
+    assert msg == "Đã thêm 2 ảnh, 1 ảnh đã có từ trước nên giữ nguyên, 1 vị trí không đọc được"
+    assert [(f["t"], f["weather"]) for f in ws.list_frames()] == [(0, "rain"), (.7, "clear"), (2, "rain"), (3.3, "snow"), (4, "rain")]
     assert ws.marks(cut) == []
     with pytest.raises(vl.UserError):
-        ws.cut_marks(vl.Job(), cut, {})
+        ws.cut_marks(vl.Job(), cut)
 
 
 def test_channel_stays_in_one_split(ws, cut, tmp_path):
@@ -101,7 +113,7 @@ def test_export(ws, cut, mode):
     rows = {r["sample_id"]: r for r in map(json.loads, (out / "manifest.jsonl").read_text("utf-8").splitlines())}
     assert set(rows) == ({b} if mode == "drop" else {a, b})
     assert (out / rows[b]["label_path"]).read_text() == "1 0.234375 0.388889 0.156250 0.222222\n"
-    assert rows[b]["weather_protocol"] == "rain" and rows[b]["group"] == "selfvideo:C" and rows[b]["weather_severity"] == "heavy"
+    assert rows[b]["weather_protocol"] == "rain" and rows[b]["group"] == "selfvideo:C" and rows[b]["timeofday"] == "night"
     if mode == "drop":
         return
     assert rows[a]["difficult"] == [True] and rows[a]["ignore_boxes"] == [[90, 90, 400, 300]]
@@ -243,3 +255,11 @@ def test_http(ws, cut):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_upgrade_marks_without_tags(ws, cut):
+    with ws.db() as c:                                     # the marks table of 1.1
+        c.executescript("DROP TABLE marks; CREATE TABLE marks(video_id TEXT NOT NULL, ms INT NOT NULL, PRIMARY KEY(video_id, ms));")
+        c.execute("INSERT INTO marks VALUES(?, 700)", (cut,))
+    new = vl.Workspace(ws.root)
+    assert new.marks(cut) == [{"ms": 700, "weather": "", "timeofday": ""}] and len(new.list_frames()) == 3

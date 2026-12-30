@@ -35,13 +35,12 @@ OLD_WORKSPACE = Path("~/weather-labels")   # default of the first, script-only v
 SAMPLE_MODELS = {"yolo26n.pt": "nhanh, 6 MB", "yolo26l.pt": "chính xác hơn, 53 MB"}       # COCO checkpoints
 SAMPLE_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/"
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}   # no console flash per ffmpeg call
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 CLASSES = ["Car", "LargeVehicle", "TrafficLight", "TrafficSign"]   # 0 and 1 keep the ids of data-v6 (car2-v1)
 CLASS_MAP = "car2-light-sign-v1"
 IGNORE = -1                                # region where vehicles cannot be told apart
 WEATHER = {"clear": "benign", "rain": "rain", "fog": "fog", "snow": "snow"}   # pool -> weather_protocol
 MULTIHOT = {"benign": [1, 0, 0, 0], "rain": [0, 1, 0, 0], "fog": [0, 0, 1, 0], "snow": [0, 0, 0, 1]}
-SEVERITY = ["light", "medium", "heavy"]
 TIMEOFDAY = ["daytime", "night", "dawn/dusk"]
 SPLITS = ["train", "val", "test"]
 STATUS = ["todo", "done", "rejected"]
@@ -60,7 +59,8 @@ CREATE TABLE IF NOT EXISTS frames(
   boxes TEXT DEFAULT '[]', touched INT DEFAULT 0, prelabel TEXT DEFAULT '', updated REAL,
   nclasses INT DEFAULT 2);
 CREATE INDEX IF NOT EXISTS frames_video ON frames(video_id, t);
-CREATE TABLE IF NOT EXISTS marks(video_id TEXT NOT NULL, ms INT NOT NULL, PRIMARY KEY(video_id, ms));
+CREATE TABLE IF NOT EXISTS marks(video_id TEXT NOT NULL, ms INT NOT NULL, weather TEXT DEFAULT '', timeofday TEXT DEFAULT '',
+  PRIMARY KEY(video_id, ms));
 CREATE TABLE IF NOT EXISTS models(name TEXT PRIMARY KEY, classes TEXT NOT NULL, mapping TEXT NOT NULL, added REAL);
 """
 
@@ -123,14 +123,17 @@ def grab(video: Path, t: float, image: Path, thumb: Path) -> bool:
     return False
 
 
-def sample_times(every: float, duration: float) -> list[float]:
-    """0, every, 2 * every ... up to the end of the video."""
-    every = float(every)
+def sample_times(every: float, end: float, start: float = 0) -> list[float]:
+    """start, start + every, start + 2 * every ... before ``end``, so two ranges that touch never share a frame."""
+    every, start = float(every), max(0.0, float(start))
     if not every >= 0.1:
         raise UserError("Khoảng cách giữa hai ảnh phải từ 0,1 giây")
-    if not duration > 0:
+    if not end > 0:
         raise UserError("Không đọc được độ dài video, hãy tự đánh dấu chỗ cắt")
-    return [round(i * every, 3) for i in range(int(duration / every + 1e-6) + 1) if i * every < duration]
+    if not start < end:
+        raise UserError("Điểm cuối của khoảng cắt phải nằm sau điểm đầu và trong video")
+    times = [round(start + i * every, 3) for i in range(int((end - start) / every + 1e-6) + 1)]
+    return [t for t in times if t < end]
 
 
 # ------------------------------------------------------------------ boxes
@@ -192,7 +195,11 @@ class Workspace:
 
     @staticmethod
     def migrate(c) -> None:
-        """1.0 had two classes. ``nclasses`` = how many classes a person looked for in a frame."""
+        """Bring a database of an older version up to date. Its unused ``severity`` column (up to 1.1) is kept."""
+        if "weather" not in {r[1] for r in c.execute("PRAGMA table_info(marks)")}:
+            for k in ("weather", "timeofday"):
+                c.execute(f"ALTER TABLE marks ADD COLUMN {k} TEXT DEFAULT ''")
+        # 1.0 had two classes. nclasses = how many classes a person looked for in a frame.
         if "nclasses" in {r[1] for r in c.execute("PRAGMA table_info(frames)")}:
             return
         c.execute("ALTER TABLE frames ADD COLUMN nclasses INT DEFAULT 2")
@@ -323,41 +330,48 @@ class Workspace:
             shutil.rmtree(self.root / d / vid, ignore_errors=True)
 
     # -------------------------------------------------------------- frames
-    def cut_every(self, job: "Job", vid: str, every: float, tags: dict) -> str:
-        """Automatic: one frame every ``every`` seconds from the start of the video."""
-        return self._cut(job, vid, sample_times(every, self.video(vid)["duration"]), tags)
+    def cut_every(self, job: "Job", vid: str, every: float, tags: dict, start: float = 0, end=None) -> str:
+        """Automatic: one frame every ``every`` seconds from ``start`` to ``end`` (default: the whole video)."""
+        duration = self.video(vid)["duration"]
+        end = duration if end is None else min(float(end), duration or float(end))
+        return self._cut(job, vid, [(t, tags) for t in sample_times(every, end, start)])
 
-    def cut_marks(self, job: "Job", vid: str, tags: dict) -> str:
-        """Manual: only the points the person marked."""
-        times = [ms / 1000 for ms in self.marks(vid)]
-        if not times:
+    def cut_marks(self, job: "Job", vid: str) -> str:
+        """Manual: only the points the person marked, each with the tags chosen when it was marked."""
+        points = [(m["ms"] / 1000, m) for m in self.marks(vid)]
+        if not points:
             raise UserError("Chưa đánh dấu chỗ cắt nào")
-        msg = self._cut(job, vid, times, tags)
+        msg = self._cut(job, vid, points)
         if not job.cancelled:
             with self.db() as c:
                 c.execute("DELETE FROM marks WHERE video_id=?", (vid,))
         return msg
 
-    def marks(self, vid: str) -> list[int]:
+    def marks(self, vid: str) -> list[dict]:
         with self.db() as c:
-            return [r[0] for r in c.execute("SELECT ms FROM marks WHERE video_id=? ORDER BY ms", (vid,))]
+            return [dict(r) for r in c.execute("SELECT ms, weather, timeofday FROM marks WHERE video_id=? ORDER BY ms", (vid,))]
 
-    def set_marks(self, vid: str, ms: list) -> None:
+    def set_marks(self, vid: str, marks: list) -> None:
         self.video(vid)
+        for m in marks:
+            self._check_tags(m)
+        rows = {max(0, int(m["ms"])): (m.get("weather", ""), m.get("timeofday", "")) for m in marks}
         with self.db() as c:
             c.execute("DELETE FROM marks WHERE video_id=?", (vid,))
-            c.executemany("INSERT INTO marks VALUES(?,?)", [(vid, m) for m in {max(0, int(x)) for x in ms}])
+            c.executemany("INSERT INTO marks(video_id, ms, weather, timeofday) VALUES(?,?,?,?)", [(vid, ms, *t) for ms, t in rows.items()])
 
-    def _cut(self, job: "Job", vid: str, times: list[float], tags: dict) -> str:
+    def _cut(self, job: "Job", vid: str, points: list) -> str:
+        """``points``: (second, tags) pairs."""
         src = self.video_file(self.video(vid))
-        self._check_tags(tags)
-        job.total = len(times)
+        for _, tags in points:
+            self._check_tags(tags)
+        job.total = len(points)
         for d in ("frames", "thumbs"):
             (self.root / d / vid).mkdir(parents=True, exist_ok=True)
         with self.db() as c:
             have = {r[0] for r in c.execute("SELECT id FROM frames WHERE video_id=?", (vid,))}
         added = old = failed = 0
-        for t in times:
+        for t, tags in points:
             if job.cancelled:
                 break
             f = {"id": f"{vid}_{round(t * 1000):08d}", "video_id": vid}
@@ -368,21 +382,21 @@ class Workspace:
             else:
                 w, h = jpeg_size(self.image(f))
                 with self.db() as c:
-                    c.execute("INSERT INTO frames(id,video_id,t,width,height,weather,severity,timeofday,updated,nclasses) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                              (f["id"], vid, t, w, h, tags.get("weather", ""), tags.get("severity", ""), tags.get("timeofday", ""), time.time(),
+                    c.execute("INSERT INTO frames(id,video_id,t,width,height,weather,timeofday,updated,nclasses) VALUES(?,?,?,?,?,?,?,?,?)",
+                              (f["id"], vid, t, w, h, tags.get("weather", ""), tags.get("timeofday", ""), time.time(),
                                len(CLASSES)))
                 added += 1
             job.done += 1
         msg = f"Đã thêm {added} ảnh"
         if old:
-            msg += f", {old} ảnh đã có từ trước"
+            msg += f", {old} ảnh đã có từ trước nên giữ nguyên"
         if failed:
             msg += f", {failed} vị trí không đọc được"
         return msg
 
     @staticmethod
     def _check_tags(d: dict) -> None:
-        for key, allowed in (("weather", WEATHER), ("severity", SEVERITY), ("timeofday", TIMEOFDAY)):
+        for key, allowed in (("weather", WEATHER), ("timeofday", TIMEOFDAY)):
             if d.get(key, "") not in ("", *allowed):
                 raise UserError(f"Giá trị không hợp lệ: {key}={d[key]}")
         if d.get("status", "todo") not in STATUS:
@@ -391,7 +405,7 @@ class Workspace:
     def list_frames(self) -> list[dict]:
         with self.db() as c:
             rows = [dict(r) for r in c.execute(
-                "SELECT f.id,f.video_id,f.t,f.width,f.height,f.status,f.weather,f.severity,f.timeofday,f.boxes,f.touched,"
+                "SELECT f.id,f.video_id,f.t,f.width,f.height,f.status,f.weather,f.timeofday,f.boxes,f.touched,"
                 "f.prelabel,f.nclasses,v.split FROM frames f JOIN videos v ON v.id=f.video_id ORDER BY v.created,f.t")]
         for r in rows:
             r["boxes"] = json.loads(r["boxes"])
@@ -404,7 +418,7 @@ class Workspace:
                 r = c.execute("SELECT * FROM frames WHERE id=?", (fid,)).fetchone()
                 if not r:
                     raise UserError(f"Không tìm thấy ảnh {fid}")
-                sets = {k: d[k] for k in ("status", "weather", "severity", "timeofday") if k in d}
+                sets = {k: d[k] for k in ("status", "weather", "timeofday") if k in d}
                 if "boxes" in d:
                     sets.update(boxes=json.dumps(clean_boxes(d["boxes"], r["width"], r["height"])), touched=1)
                 if d.get("status") == "done":
@@ -601,7 +615,7 @@ class Workspace:
         return out
 
     def read_result(self, name: str) -> list[dict]:
-        keys = ("sample_id", "image_path", "width", "height", "split", "weather", "weather_severity", "timeofday", "boxes", "labels",
+        keys = ("sample_id", "image_path", "width", "height", "split", "weather", "timeofday", "boxes", "labels",
                 "difficult", "ignore_boxes")
         with open(self.result_dir(name) / "manifest.jsonl", encoding="utf-8") as fh:
             return [{k: r.get(k) for k in keys} for r in map(json.loads, fh)]
@@ -654,7 +668,7 @@ class Workspace:
                 "image_path": img.relative_to(part).as_posix(), "label_path": lab.relative_to(part).as_posix(),
                 "asset_type": "original", "synthetic_method": None, "is_synthetic": False, "width": w, "height": h,
                 "weather": f["weather"], "weather_original": f["weather"], "weather_protocol": wp,
-                "weather_multihot": MULTIHOT[wp], "weather_severity": f["severity"] or None,
+                "weather_multihot": MULTIHOT[wp],
                 "timeofday": f["timeofday"] or "undefined", "scene": "undefined",
                 "boxes": [xyxy(b) for b in boxes], "labels": [b["cls"] for b in boxes],
                 "difficult": [b["difficult"] for b in boxes], "ignore_boxes": [xyxy(b) for b in ign],
@@ -898,7 +912,7 @@ class Handler(BaseHTTPRequestHandler):
                 ws.update_video(p[2], d)
                 return self.reply(ok)
             if method == "POST" and p[1] == "marks" and len(p) == 3:
-                ws.set_marks(p[2], d["ms"])
+                ws.set_marks(p[2], d["marks"])
                 return self.reply(ok)
             if method == "DELETE" and p[1] == "videos" and len(p) == 3:
                 if self.jobs.job.running:
@@ -907,9 +921,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(ok)
             if method == "POST" and p == ["api", "cut"]:
                 if "every" in d:
-                    self.jobs.start("cut", ws.cut_every, d["video"], d["every"], d.get("tags", {}))
+                    self.jobs.start("cut", ws.cut_every, d["video"], d["every"], d.get("tags", {}), d.get("start", 0), d.get("end"))
                 else:
-                    self.jobs.start("cut", ws.cut_marks, d["video"], d.get("tags", {}))
+                    self.jobs.start("cut", ws.cut_marks, d["video"])
                 return self.reply(ok)
             if method == "POST" and p == ["api", "frames"]:
                 ws.update_frames(d["ids"], d["set"])
