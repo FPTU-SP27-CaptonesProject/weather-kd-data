@@ -2,7 +2,7 @@
 name: video-labeler
 on:
   push:
-    paths: ["tools/video_labeler/**", ".github/workflows/video-labeler.yml"]
+    paths: ["tools/video_labeler/**", "!tools/video_labeler/README.md", ".github/workflows/video-labeler.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,8 +34,10 @@ jobs:
       - name: Build
         run: |
           DATA=$(python -c "import os; print('index.html' + os.pathsep + '.')")
+          # torchvision >= 0.29 names its operators *_stable; PyInstaller's hook only knows the old names
+          TV=$(python -c "import os, torchvision; print(os.path.join(os.path.dirname(torchvision.__file__), '*_stable.*') + os.pathsep + 'torchvision')")
           pyinstaller --noconfirm --clean --windowed --name WeatherLabeler --icon icon.png \
-            --add-data "$DATA" --collect-data ultralytics --hidden-import ultralytics \
+            --add-data "$DATA" --add-binary "$TV" --collect-data ultralytics --hidden-import ultralytics \
             --copy-metadata ultralytics --collect-binaries imageio_ffmpeg --collect-data certifi app.py
           mkdir -p out/WeatherLabeler
           if [ "$RUNNER_OS" = macOS ]; then mv dist/WeatherLabeler.app out/WeatherLabeler/; else mv dist/WeatherLabeler/* out/WeatherLabeler/; fi
