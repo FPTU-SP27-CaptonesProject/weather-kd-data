@@ -84,5 +84,7 @@ jobs:
           - **WeatherLabeler-Mac.zip**: Mac chip Apple (M1 trở lên)
           - **WeatherLabeler-Windows.zip**: Windows 10, 11
           NOTES
-          gh release create "$GITHUB_REF_NAME" out/*.zip --verify-tag --latest=false \
+          # The release may already exist when the tag was made on GitHub's "new release" page.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false \
             --title "Weather Labeler ${GITHUB_REF_NAME#weather-labeler-}" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" out/*.zip --clobber
