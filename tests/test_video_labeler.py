@@ -51,7 +51,7 @@ def test_clean_boxes():
     got = vl.clean_boxes([{**BOX, "x1": 200, "x2": -5}, {**BOX, "x2": 101}], 640, 360)
     assert len(got) == 1 and (got[0]["x1"], got[0]["x2"]) == (0, 200)
     with pytest.raises(vl.UserError):
-        vl.clean_boxes([{**BOX, "cls": 2}], 640, 360)
+        vl.clean_boxes([{**BOX, "cls": 4}], 640, 360)
 
 
 def test_cut_reads_metadata_and_is_repeatable(ws, cut):
@@ -160,8 +160,36 @@ def test_models_and_prelabel(ws, cut, monkeypatch, tmp_path):
 
 def test_guess_mapping():
     assert vl.guess_mapping({"0": "Car", "1": "LargeVehicle"}) == {"0": 0, "1": 1}
+    assert vl.guess_mapping({"0": "traffic light", "1": "traffic sign", "2": "stop sign", "3": "Traffic_Sign", "4": "train"}) == {"0": 2, "1": 3, "2": 3, "3": 3}
     assert vl.guess_mapping({"0": "bus", "1": "train", "2": "Truck"}) == {"0": 1, "2": 1}
     assert vl.guess_mapping({"0": "vehicle"}) == {}
+
+
+def test_upgrade_from_two_classes(ws, cut):
+    """1.0 database: car labels stay, a model may only add lights / signs to frames a person already worked on."""
+    a, b, c = [f["id"] for f in ws.list_frames()]
+    ws.update_frames([a], {"boxes": [BOX], "status": "done"})
+    with ws.db() as db:
+        db.execute("INSERT INTO models VALUES('m.pt', ?, ?, 0)", (json.dumps({"0": "car", "1": "traffic light"}), '{"0": 0}'))
+        db.execute("ALTER TABLE frames DROP COLUMN nclasses")
+    ws = vl.Workspace(ws.root)
+    fr = {f["id"]: f for f in ws.list_frames()}
+    assert fr[a]["nclasses"] == 2 and fr[b]["nclasses"] == 4
+    with ws.db() as db:
+        mapping = json.loads(db.execute("SELECT mapping FROM models").fetchone()[0])
+    assert mapping == {"0": 0, "1": 2}
+    found = [{**BOX, "cls": k, "src": "model"} for k in (0, 2)]
+    row = lambda i: {**fr[i], "boxes": json.dumps(fr[i]["boxes"])}  # noqa: E731
+    got, _ = ws.merge(row(a), found, {0: 0, 1: 2}, "m.pt")
+    assert [(x["cls"], x["src"]) for x in got] == [(0, "human"), (2, "model")]
+    assert ws.merge({**row(a), "boxes": json.dumps(got)}, found, {1: 2}, "m.pt") is None      # added once
+    assert ws.merge(row(a), found, {0: 0}, "m.pt") is None                                   # a car-only model has nothing to add
+    got, names = ws.merge({**row(b), "boxes": json.dumps([found[1]]), "prelabel": "x.pt"}, [found[0]], {0: 0}, "m.pt")
+    assert [x["cls"] for x in got] == [2, 0] and names == "x.pt + m.pt"                        # two models combined
+    ws.update_frames([a, b], {"status": "done"})
+    ws.update_frames([b], {"status": "todo"})              # approved without edits, then reopened: still the person's
+    fr = {f["id"]: f for f in ws.list_frames()}
+    assert fr[a]["nclasses"] == 4 and ws.merge(row(b), found, {0: 0, 1: 2}, "m.pt") is None
 
 
 def test_import_old(ws, cut, tmp_path, monkeypatch):

@@ -35,7 +35,9 @@ OLD_WORKSPACE = Path("~/weather-labels")   # default of the first, script-only v
 SAMPLE_MODELS = {"yolo26n.pt": "nhanh, 6 MB", "yolo26l.pt": "chính xác hơn, 53 MB"}       # COCO checkpoints
 SAMPLE_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/"
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}   # no console flash per ffmpeg call
-CLASSES = ["Car", "LargeVehicle"]          # car2-v1, same ids as data-v6
+VERSION = "1.1.0"
+CLASSES = ["Car", "LargeVehicle", "TrafficLight", "TrafficSign"]   # 0 and 1 keep the ids of data-v6 (car2-v1)
+CLASS_MAP = "car2-light-sign-v1"
 IGNORE = -1                                # region where vehicles cannot be told apart
 WEATHER = {"clear": "benign", "rain": "rain", "fog": "fog", "snow": "snow"}   # pool -> weather_protocol
 MULTIHOT = {"benign": [1, 0, 0, 0], "rain": [0, 1, 0, 0], "fog": [0, 0, 1, 0], "snow": [0, 0, 0, 1]}
@@ -45,7 +47,8 @@ SPLITS = ["train", "val", "test"]
 STATUS = ["todo", "done", "rejected"]
 VIDEO_EXT = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi"}
 MIN_BOX = 2.0                              # px, same rule as data-v6
-COCO_TO_CLASS = {"car": 0, "truck": 1, "bus": 1}
+# class names of COCO, BDD100K and the team's own models, compared without case, spaces, - and _
+NAME_TO_CLASS = {"car": 0, "largevehicle": 1, "truck": 1, "bus": 1, "trafficlight": 2, "trafficsign": 3, "stopsign": 3}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos(
@@ -54,7 +57,8 @@ CREATE TABLE IF NOT EXISTS videos(
 CREATE TABLE IF NOT EXISTS frames(
   id TEXT PRIMARY KEY, video_id TEXT NOT NULL REFERENCES videos(id), t REAL NOT NULL, width INT, height INT,
   status TEXT DEFAULT 'todo', weather TEXT DEFAULT '', severity TEXT DEFAULT '', timeofday TEXT DEFAULT '',
-  boxes TEXT DEFAULT '[]', touched INT DEFAULT 0, prelabel TEXT DEFAULT '', updated REAL);
+  boxes TEXT DEFAULT '[]', touched INT DEFAULT 0, prelabel TEXT DEFAULT '', updated REAL,
+  nclasses INT DEFAULT 2);
 CREATE INDEX IF NOT EXISTS frames_video ON frames(video_id, t);
 CREATE TABLE IF NOT EXISTS marks(video_id TEXT NOT NULL, ms INT NOT NULL, PRIMARY KEY(video_id, ms));
 CREATE TABLE IF NOT EXISTS models(name TEXT PRIMARY KEY, classes TEXT NOT NULL, mapping TEXT NOT NULL, added REAL);
@@ -161,9 +165,8 @@ def load_yolo(path: Path):
 
 
 def guess_mapping(classes: dict[str, str]) -> dict[str, int]:
-    names = {n.lower() for n in classes.values()}
-    table = {c.lower(): i for i, c in enumerate(CLASSES)} if {c.lower() for c in CLASSES} <= names else COCO_TO_CLASS
-    return {i: table[n.lower()] for i, n in classes.items() if n.lower() in table}
+    keys = {i: re.sub(r"[\s_-]+", "", n.lower()) for i, n in classes.items()}
+    return {i: NAME_TO_CLASS[k] for i, k in keys.items() if k in NAME_TO_CLASS}
 
 
 def open_folder(path: Path) -> None:
@@ -185,6 +188,19 @@ class Workspace:
             self.backup()
         with self.db() as c:
             c.executescript(SCHEMA)
+            self.migrate(c)
+
+    @staticmethod
+    def migrate(c) -> None:
+        """1.0 had two classes. ``nclasses`` = how many classes a person looked for in a frame."""
+        if "nclasses" in {r[1] for r in c.execute("PRAGMA table_info(frames)")}:
+            return
+        c.execute("ALTER TABLE frames ADD COLUMN nclasses INT DEFAULT 2")
+        c.execute("UPDATE frames SET touched=1 WHERE status='done'")
+        c.execute("UPDATE frames SET nclasses=? WHERE status<>'done' AND touched=0", (len(CLASSES),))
+        for name, classes, mapping in c.execute("SELECT name, classes, mapping FROM models").fetchall():
+            extra = {i: k for i, k in guess_mapping(json.loads(classes)).items() if k >= 2}
+            c.execute("UPDATE models SET mapping=? WHERE name=?", (json.dumps({**json.loads(mapping), **extra}), name))
 
     @contextmanager
     def db(self):
@@ -352,8 +368,9 @@ class Workspace:
             else:
                 w, h = jpeg_size(self.image(f))
                 with self.db() as c:
-                    c.execute("INSERT INTO frames(id,video_id,t,width,height,weather,severity,timeofday,updated) VALUES(?,?,?,?,?,?,?,?,?)",
-                              (f["id"], vid, t, w, h, tags.get("weather", ""), tags.get("severity", ""), tags.get("timeofday", ""), time.time()))
+                    c.execute("INSERT INTO frames(id,video_id,t,width,height,weather,severity,timeofday,updated,nclasses) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                              (f["id"], vid, t, w, h, tags.get("weather", ""), tags.get("severity", ""), tags.get("timeofday", ""), time.time(),
+                               len(CLASSES)))
                 added += 1
             job.done += 1
         msg = f"Đã thêm {added} ảnh"
@@ -375,7 +392,7 @@ class Workspace:
         with self.db() as c:
             rows = [dict(r) for r in c.execute(
                 "SELECT f.id,f.video_id,f.t,f.width,f.height,f.status,f.weather,f.severity,f.timeofday,f.boxes,f.touched,"
-                "f.prelabel,v.split FROM frames f JOIN videos v ON v.id=f.video_id ORDER BY v.created,f.t")]
+                "f.prelabel,f.nclasses,v.split FROM frames f JOIN videos v ON v.id=f.video_id ORDER BY v.created,f.t")]
         for r in rows:
             r["boxes"] = json.loads(r["boxes"])
         return rows
@@ -390,6 +407,8 @@ class Workspace:
                 sets = {k: d[k] for k in ("status", "weather", "severity", "timeofday") if k in d}
                 if "boxes" in d:
                     sets.update(boxes=json.dumps(clean_boxes(d["boxes"], r["width"], r["height"])), touched=1)
+                if d.get("status") == "done":
+                    sets.update(nclasses=len(CLASSES), touched=1)   # approved boxes count as a person's boxes
                 if not sets:
                     raise UserError("Không có gì để lưu")
                 sets["updated"] = time.time()
@@ -408,7 +427,10 @@ class Workspace:
     def list_models(self) -> list[dict]:
         with self.db() as c:
             rows = [dict(r) for r in c.execute("SELECT * FROM models ORDER BY added")]
-            used = {r[0]: r[1] for r in c.execute("SELECT prelabel, COUNT(*) FROM frames GROUP BY prelabel")}
+            used: dict[str, int] = {}
+            for tag, n in c.execute("SELECT prelabel, COUNT(*) FROM frames GROUP BY prelabel"):
+                for name in tag.split(" + "):
+                    used[name] = used.get(name, 0) + n
         out = []
         for r in rows:
             p = self.root / "models" / r["name"]
@@ -418,7 +440,7 @@ class Workspace:
         return out
 
     def add_model(self, job: "Job", path: str) -> str:
-        """Copy a .pt into models/, read its class names and guess the mapping to Car / LargeVehicle."""
+        """Copy a .pt into models/, read its class names and guess the mapping to our classes."""
         src = Path(path.strip().strip("'\"")).expanduser()
         if src.suffix.lower() != ".pt" or not src.is_file():
             raise UserError(f"Không phải file model .pt: {src}")
@@ -439,7 +461,7 @@ class Workspace:
         mapping = guess_mapping(classes)
         with self.db() as c:
             c.execute("INSERT OR REPLACE INTO models VALUES(?,?,?,?)", (dst.name, json.dumps(classes), json.dumps(mapping), time.time()))
-        return f"Đã thêm model {dst.name}" + ("" if mapping else ". Hãy chọn lớp nào là Car, lớp nào là LargeVehicle")
+        return f"Đã thêm model {dst.name}" + ("" if mapping else ". Hãy ghép lớp của model với nhãn của app")
 
     def download_model(self, job: "Job", name: str) -> str:
         if name not in SAMPLE_MODELS:
@@ -486,20 +508,24 @@ class Workspace:
 
     def prelabel(self, job: "Job", name: str, conf: float = 0.25, imgsz: int = 960, device: str | None = None,
                  ids: list[str] | None = None) -> str:
-        """Fill frames nobody has edited yet; a frame a person touched or finished is never overwritten."""
+        """Draw first boxes on unfinished frames. A person's boxes are never changed.
+
+        Untouched frame: boxes of the classes this model knows are replaced, others stay, so two models can be combined.
+        Frame edited when the app had fewer classes: only boxes of the newer classes are added, once.
+        """
         info = next((m for m in self.list_models() if m["name"] == name), None)
         if not info:
             raise UserError("Hãy chọn một model")
         mapping = {int(k): v for k, v in info["mapping"].items()}
         if not mapping:
-            raise UserError("Model này chưa ghép lớp. Vào tab Model, chọn lớp nào là Car, lớp nào là LargeVehicle")
+            raise UserError("Model này chưa ghép lớp. Vào tab Model để ghép với nhãn của app")
         with self.db() as c:
-            rows = c.execute("SELECT id,video_id,width,height FROM frames WHERE status='todo' AND touched=0").fetchall()
+            rows = [r for r in c.execute("SELECT * FROM frames WHERE status='todo'") if self.merge(r, [], mapping, name)]
         if ids is not None:
             wanted = set(ids)
             rows = [r for r in rows if r["id"] in wanted]
         if not rows:
-            raise UserError("Không còn ảnh nào chưa có người sửa để vẽ box")
+            raise UserError("Không có ảnh nào model này vẽ thêm được mà không đụng tới box người đã sửa")
         model = load_yolo(self.root / "models" / name)
         job.total, n = len(rows), 0
         for r in rows:
@@ -510,11 +536,27 @@ class Workspace:
             boxes = [dict(zip(("x1", "y1", "x2", "y2"), xy), cls=mapping[int(k)], score=s, src="model")
                      for xy, k, s in zip(res.boxes.xyxy.tolist(), res.boxes.cls.tolist(), res.boxes.conf.tolist())]
             boxes = clean_boxes(boxes, r["width"], r["height"])
-            with self.db() as c:       # re-check: the person may have edited it meanwhile
-                n += c.execute("UPDATE frames SET boxes=?, prelabel=? WHERE id=? AND status='todo' AND touched=0",
-                               (json.dumps(boxes), name, r["id"])).rowcount
+            with self.db() as c:       # read again: the person may have edited it meanwhile
+                c.execute("BEGIN IMMEDIATE")
+                now = c.execute("SELECT * FROM frames WHERE id=? AND status='todo'", (r["id"],)).fetchone()
+                new = now and self.merge(now, boxes, mapping, name)
+                if new:
+                    c.execute("UPDATE frames SET boxes=?, prelabel=? WHERE id=?", (json.dumps(new[0]), new[1], r["id"]))
+                    n += 1
             job.done += 1
         return f"Đã vẽ box sẵn cho {n} ảnh bằng {name}"
+
+    @staticmethod
+    def merge(f, boxes: list[dict], mapping: dict, name: str) -> tuple[list[dict], str] | None:
+        """(boxes, model names) after this model ran on frame ``f``; None when it must not touch the frame."""
+        old, known = json.loads(f["boxes"]), set(mapping.values())
+        if f["touched"]:
+            known = {k for k in known if k >= f["nclasses"]}
+            if not known or any(b["cls"] >= f["nclasses"] for b in old):
+                return None
+        kept = [b for b in old if b["cls"] not in known]
+        names = [n for n in f["prelabel"].split(" + ") if n and n != name] if kept else []
+        return kept + [b for b in boxes if b["cls"] in known], " + ".join([*names, name])
 
     # -------------------------------------------------------------- data of the first version
     def old_data(self) -> bool:
@@ -538,6 +580,8 @@ class Workspace:
         src.backup(dst)
         src.close()
         dst.executescript(SCHEMA)
+        self.migrate(dst)
+        dst.commit()
         dst.close()
         return "Đã chuyển dữ liệu cũ vào app"
 
@@ -615,7 +659,7 @@ class Workspace:
                 "boxes": [xyxy(b) for b in boxes], "labels": [b["cls"] for b in boxes],
                 "difficult": [b["difficult"] for b in boxes], "ignore_boxes": [xyxy(b) for b in ign],
                 "ignore_mode": ignore, "eval_class_ids": None, "group": f"selfvideo:{v['channel'] or v['id']}",
-                "pool": f["weather"], "class_map_version": "car2-v1",
+                "pool": f["weather"], "class_map_version": CLASS_MAP, "reviewed_classes": f["nclasses"],
                 "provenance": {"url": v["url"], "channel": v["channel"], "license": v["license"], "time_s": f["t"],
                                "prelabel_model": f["prelabel"] or None}})
         if not rows:
@@ -637,6 +681,9 @@ class Workspace:
         msg = f"Đã xuất {len(rows)} ảnh vào {out}"
         if skipped:
             msg += f". Bỏ qua {skipped} ảnh đã duyệt vì thiếu thời tiết hoặc chưa chọn tập"
+        old = sum(r["reviewed_classes"] < len(CLASSES) for r in rows)
+        if old:
+            msg += f". Chú ý: {old} ảnh duyệt từ trước khi có nhãn đèn và biển báo"
         if dropped:
             msg += f". Loại {dropped} ảnh có vùng bỏ qua"
         return msg
@@ -807,7 +854,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply((HERE / "index.html").read_bytes(), ctype="text/html; charset=utf-8")
             if p == ["api", "state"]:
                 return self.reply({"videos": ws.list_videos(), "frames": ws.list_frames(), "workspace": str(ws.root),
-                                   "models": ws.list_models(), "samples": SAMPLE_MODELS, "old_data": ws.old_data(),
+                                   "version": VERSION, "nclasses": len(CLASSES), "models": ws.list_models(), "samples": SAMPLE_MODELS, "old_data": ws.old_data(),
                                    "free": shutil.disk_usage(ws.root).free})
             if p == ["api", "results"]:
                 return self.reply(ws.list_results())
