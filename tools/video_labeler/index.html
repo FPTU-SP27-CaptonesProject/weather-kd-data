@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nhãn video thời tiết</title>
+<title>Weather Labeler</title>
 <style>
 :root{--bg:#14171a;--panel:#1d2226;--line:#333b41;--text:#e8ecee;--dim:#9aa6ad;--accent:#4cc2ff;--car:#4cc2ff;--lv:#ffb02e;--ign:#c58cff;--ok:#5fd38d;--bad:#ff7b72}
 *{box-sizing:border-box}[hidden]{display:none!important}
@@ -45,6 +45,9 @@ h4{margin:16px 0 6px}.mk{display:inline-flex}.mk button:first-child{border-radiu
 .dot{width:10px;height:10px;border-radius:2px;flex:none}
 kbd{background:#262d32;border:1px solid var(--line);border-radius:4px;padding:0 5px;font:12px ui-monospace,monospace}
 table{border-collapse:collapse}td,th{border:1px solid var(--line);padding:5px 12px;text-align:right}th:first-child,td:first-child{text-align:left}
+#light{position:fixed;inset:0;background:#000d;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;z-index:8}
+#light .im{position:relative;max-width:100%}#light img{display:block;max-width:100%;max-height:82vh}#light svg{position:absolute;inset:0;width:100%;height:100%}
+#maps{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 16px;margin-top:8px}#maps label{display:flex;justify-content:space-between;align-items:center;gap:8px}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);max-width:80vw;padding:9px 16px;border-radius:8px;background:#0b5c85;overflow-wrap:anywhere;z-index:9}
 #toast.err{background:#8e2a24}#toast[hidden]{display:none}
 progress{width:150px}
@@ -53,7 +56,7 @@ progress{width:150px}
 <body>
 <header>
   <button class="tab" data-tab="video">Video</button><button class="tab" data-tab="grid">Ảnh</button>
-  <button class="tab" data-tab="edit">Sửa nhãn</button><button class="tab" data-tab="out">Thống kê và xuất</button>
+  <button class="tab" data-tab="edit">Sửa nhãn</button><button class="tab" data-tab="model">Model</button><button class="tab" data-tab="out">Kết quả</button>
   <span class="grow"></span>
   <span id="job" class="row" hidden><span id="jobtext"></span><progress id="jobbar"></progress><button id="jobstop">Dừng</button></span>
   <span id="disk" class="dim"></span>
@@ -61,10 +64,12 @@ progress{width:150px}
 <main>
 <section id="sec-video">
   <div id="vlist">
-    <label class="f">Dán đường dẫn file video (dùng tại chỗ, không tốn thêm ổ)
+    <div id="olddata"></div>
+    <button class="main" id="vpick" style="width:100%;margin-bottom:12px">Chọn video</button>
+    <label class="f">Hoặc dán đường dẫn file video (dùng tại chỗ, không tốn thêm ổ)
       <input id="vpath" placeholder="/Users/.../video.mp4"></label>
-    <div class="row" style="margin:8px 0 16px"><button class="main" id="vadd">Thêm</button>
-      <button id="vpick">Chọn file để sao chép vào</button><input type="file" id="vfile" accept="video/*,.mkv" hidden></div>
+    <div class="row" style="margin:8px 0 16px"><button id="vadd">Thêm theo đường dẫn</button>
+      <input type="file" id="vfile" accept="video/*,.mkv" hidden></div>
     <div id="vitems"></div>
   </div>
   <div id="vmain"></div>
@@ -79,8 +84,10 @@ progress{width:150px}
   <div id="stage"><canvas id="cv"></canvas></div>
   <div id="side"></div>
 </section>
+<section id="sec-model" hidden></section>
 <section id="sec-out" hidden></section>
 </main>
+<div id="light" hidden></div>
 <div id="toast" role="status" hidden></div>
 <script>
 'use strict';
@@ -107,7 +114,7 @@ const fill=(e,...kids)=>e.replaceChildren(...kids.flat().filter(k=>k!=null&&k!==
 let toastT; function toast(m,err){const t=$('#toast');t.textContent=m;t.className=err?'err':'';t.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>t.hidden=true,err?9000:5000);}
 async function api(method,path,body,raw){
   const r=await fetch(path,{method,headers:{'X-Labeler':'1'},body:raw?body:body===undefined?undefined:JSON.stringify(body)})
-    .catch(()=>{throw new Error('Không kết nối được. Tool còn chạy trong Terminal không?')});
+    .catch(()=>{throw new Error('Không kết nối được. App còn đang mở không?')});
   const d=await r.json(); if(d.error&&!('running' in d)) throw new Error(d.error); return d;
 }
 const act = fn => async (...a)=>{try{await fn(...a)}catch(e){toast(e.message,true)}};
@@ -122,11 +129,11 @@ async function load(){S=await api('GET','/api/state');$('#disk').textContent='�
 async function refresh(){await load();render();}
 async function show(t){if(tab==='edit'&&t!=='edit')await flush();tab=t;
   if(t!=='edit')await load();
-  for(const s of ['video','grid','edit','out'])$('#sec-'+s).hidden=s!==t;
+  for(const s of ['video','grid','edit','model','out'])$('#sec-'+s).hidden=s!==t;
   document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
   if(t!=='video'){const p=$('#player');if(p&&p.pause)p.pause();}
   render();}
-function render(){if(tab==='video')renderVideo();else if(tab==='grid')renderGrid();else if(tab==='out')renderOut();else openEditor();}
+function render(){if(tab==='video')renderVideo();else if(tab==='grid')renderGrid();else if(tab==='out')act(renderOut)();else if(tab==='model')renderModels();else openEditor();}
 document.querySelectorAll('.tab').forEach(b=>b.onclick=act(()=>show(b.dataset.tab)));
 
 /* ---------- jobs ---------- */
@@ -134,9 +141,9 @@ let polling=false,again=false;
 async function poll(){
   if(polling){again=true;return} polling=true;
   try{for(;;){const j=await api('GET','/api/job');$('#job').hidden=!j.running;
-    if(!j.running){if(j.error)toast(j.error,true);else if(j.message)toast(j.message);
+    if(!j.running){if(j.error)toast(j.error,true);else{if(j.message)toast(j.message);if(j.kind==='export'&&!j.error)R.name=null}
       if(tab==='edit')await load();else await refresh();if(again){again=false;continue}break;}
-    $('#jobtext').textContent={cut:'Đang cắt',prelabel:'Đang vẽ box sẵn',export:'Đang xuất'}[j.kind]+(j.total?` ${j.done}/${j.total}`:'');
+    $('#jobtext').textContent={cut:'Đang cắt',model:'Đang đọc model',download:'Đang tải model (MB)',import:'Đang chuyển dữ liệu cũ',prelabel:'Đang vẽ box sẵn',export:'Đang xuất'}[j.kind]+(j.total?` ${j.done}/${j.total}`:'');
     if(j.total){$('#jobbar').max=j.total;$('#jobbar').value=j.done}else $('#jobbar').removeAttribute('value');
     await new Promise(r=>setTimeout(r,500));}}
   finally{polling=again=false}
@@ -146,7 +153,11 @@ $('#jobstop').onclick=act(()=>api('POST','/api/cancel',{}));
 /* ---------- video tab ---------- */
 $('#vadd').onclick=act(async()=>{const r=await api('POST','/api/videos',{path:$('#vpath').value});$('#vpath').value='';curVideo=r.id;await refresh()});
 $('#vpath').onkeydown=e=>{if(e.key==='Enter')$('#vadd').click()};
-$('#vpick').onclick=()=>$('#vfile').click();
+/* the app window can hand over real paths (nothing is copied); a plain browser can only upload a copy */
+const native=()=>window.pywebview&&window.pywebview.api&&window.pywebview.api.pick;
+$('#vpick').onclick=act(async()=>{if(!native())return $('#vfile').click();
+  let bad='';for(const path of await window.pywebview.api.pick('video')||[]){try{curVideo=(await api('POST','/api/videos',{path})).id}catch(e){bad=e.message}}
+  await refresh();if(bad)throw new Error(bad)});
 $('#vfile').onchange=act(async e=>{const f=e.target.files[0];if(!f)return;toast('Đang sao chép '+f.name);e.target.value='';
   const r=await api('PUT','/api/upload?name='+encodeURIComponent(f.name),f,true);curVideo=r.id;await refresh();toast('Đã thêm '+f.name)});
 const getT=()=>{const p=$('#player');return p.hidden?parseFloat($('#slider').value):p.currentTime};
@@ -155,10 +166,11 @@ let stillT;function stillAt(){const t=$('#slider').value;$('#slidert').textConte
   stillT=setTimeout(()=>$('#still').src=`/still/${encodeURIComponent(curVideo)}?t=${t}`,150)}
 let shownVideo=null;
 function renderVideo(){
+  fill($('#olddata'),S.old_data?el('div',{className:'card'},'Máy này có dữ liệu của bản cũ (thư mục weather-labels). ',el('button',{style:'margin-top:8px',onclick:act(async()=>{await api('POST','/api/import-old',{});poll()})},'Chuyển vào app')):null);
   fill($('#vitems'),...S.videos.map(v=>el('button',{className:'vitem'+(v.id===curVideo?' on':''),onclick:()=>{curVideo=v.id;renderVideo()}},
     el('div',{},v.title||v.id),el('div',{className:'dim'},`${clock(v.duration)} · ${v.n} ảnh, ${v.done} đã duyệt${v.split?' · '+v.split:''}`))));
   const v=S.videos.find(x=>x.id===curVideo);
-  if(!v){shownVideo=null;fill($('#vmain'),el('p',{className:'dim'},S.videos.length?'Chọn một video ở bên trái.':'Thêm video đầu tiên ở bên trái. Nếu tải bằng yt-dlp có --write-info-json, tool tự điền tên, kênh, link và giấy phép.'));return}
+  if(!v){shownVideo=null;fill($('#vmain'),el('p',{className:'dim'},S.videos.length?'Chọn một video ở bên trái.':'Bấm "Chọn video" để bắt đầu. Nếu tải bằng yt-dlp có --write-info-json, app tự điền tên, kênh, link và giấy phép.'));return}
   if(shownVideo===v.id&&$('#player')){renderCut();renderMeta(v);return}
   shownVideo=v.id;
   const video=el('video',{id:'player',controls:true,muted:true,preload:'metadata',src:'/video/'+encodeURIComponent(v.id),
@@ -206,11 +218,11 @@ function renderCut(){
 function renderMeta(v){
   const save=k=>act(async e=>{await api('POST','/api/videos/'+encodeURIComponent(v.id),{[k]:e.target.value});await load();renderVideo()});
   const inp=(k,l)=>el('label',{className:'f',style:'flex:1 1 220px'},l,el('input',{value:v[k],onchange:save(k)}));
-  const del=(keep,msg)=>act(async()=>{if(!confirm(msg))return;await api('DELETE','/api/videos/'+encodeURIComponent(v.id),{keep_frames:keep});shownVideo=null;if(!keep)curVideo=null;await refresh()});
+  const del=(keep,msg)=>act(async()=>{if(!confirm(msg))return;const pl=$('#player');if(pl){pl.removeAttribute('src');pl.load()}await api('DELETE','/api/videos/'+encodeURIComponent(v.id),{keep_frames:keep});shownVideo=null;if(!keep)curVideo=null;await refresh()});
   fill($('#meta'),el('strong',{},'Thông tin nguồn'),
     el('div',{className:'row',style:'margin-top:8px;align-items:end'},inp('title','Tên'),inp('channel','Kênh hoặc người quay'),inp('url','Link'),inp('license','Giấy phép'),inp('notes','Ghi chú'),
       el('label',{className:'f'},'Tập',el('select',{onchange:save('split')},el('option',{value:'',selected:!v.split},'Chưa chọn'),Object.keys(VI.split).map(s=>el('option',{value:s,selected:v.split===s},s))))),
-    el('p',{className:'dim'},v.channel?'Mọi video cùng kênh luôn chung một tập, để ảnh test không lẫn cảnh của train.':'Hãy ghi tên kênh. Tool dùng tên này để giữ các video cùng kênh trong một tập.'),
+    el('p',{className:'dim'},v.channel?'Mọi video cùng kênh luôn chung một tập, để ảnh test không lẫn cảnh của train.':'Hãy ghi tên kênh. App dùng tên này để giữ các video cùng kênh trong một tập.'),
     el('div',{className:'row'},
       el('button',{disabled:!v.n,onclick:act(()=>{filt={...blank(),video:v.id};page=0;return show('grid')})},`Xem ${v.n} ảnh`),
       v.in_workspace&&v.exists?el('button',{onclick:del(true,'Xoá file video gốc để lấy lại chỗ trống? Ảnh và nhãn vẫn giữ.')},`Xoá file gốc, giữ ảnh (${(v.bytes/1e6).toFixed(0)} MB)`):null,
@@ -222,10 +234,13 @@ const blank=()=>({video:'',status:'',weather:'',severity:'',timeofday:'',split:'
 function filtered(){return S.frames.filter(f=>(!filt.video||f.video_id===filt.video)&&(!filt.status||f.status===filt.status)
   &&['weather','severity','timeofday','split'].every(k=>!filt[k]||(filt[k]==='-'?!f[k]:f[k]===filt[k]))
   &&(!filt.box||{has:f.boxes.length>0,none:!f.boxes.length,diff:f.boxes.some(b=>b.difficult),ign:f.boxes.some(b=>b.cls===-1),low:f.boxes.some(b=>b.src==='model'&&b.score<.4)}[filt.box]));}
+function overlay(W,H,boxes){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  for(const b of boxes){const r=document.createElementNS(svg.namespaceURI,'rect');
+    for(const [k,v] of Object.entries({x:b.x1,y:b.y1,width:b.x2-b.x1,height:b.y2-b.y1,fill:'none',stroke:CLS[b.cls][1],'stroke-width':2,'vector-effect':'non-scaling-stroke',...(b.difficult||b.cls<0?{'stroke-dasharray':'6 4'}:{})}))r.setAttribute(k,v);svg.append(r)}
+  return svg}
 function thumb(f,ids){
-  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',`0 0 ${f.width} ${f.height}`);
-  for(const b of f.boxes){const r=document.createElementNS(svg.namespaceURI,'rect');
-    for(const [k,v] of Object.entries({x:b.x1,y:b.y1,width:b.x2-b.x1,height:b.y2-b.y1,fill:'none',stroke:CLS[b.cls][1],'stroke-width':f.width/230,...(b.difficult||b.cls<0?{'stroke-dasharray':f.width/60}:{})}))r.setAttribute(k,v);svg.append(r)}
+  const svg=overlay(f.width,f.height,f.boxes);
   const toggle=e=>{e.stopPropagation();const on=e.target.checked;
     if(e.shiftKey&&lastClick&&ids.includes(lastClick)){const [a,b]=[ids.indexOf(lastClick),ids.indexOf(f.id)].sort((x,y)=>x-y);ids.slice(a,b+1).forEach(i=>on?sel.add(i):sel.delete(i))}
     else on?sel.add(f.id):sel.delete(f.id);lastClick=f.id;renderGrid()};
@@ -254,7 +269,7 @@ function renderGrid(){
       bsel('weather','Ghi thời tiết'),bsel('severity','Ghi mức độ'),bsel('timeofday','Ghi thời điểm'),
       el('button',{onclick:bulk({status:'rejected'},'Đã bỏ')},'Bỏ ảnh'),el('button',{onclick:bulk({status:'todo'},'Chuyển về chưa duyệt')},'Đưa về chưa duyệt')]:[]),
     el('span',{className:'grow'}),
-    el('button',{onclick:prelabelAsk},'Vẽ box sẵn bằng model'),
+    ...prelabelBar(L),
     rej?el('button',{onclick:act(async()=>{if(!confirm(`Xoá hẳn ${rej} ảnh đã bỏ khỏi ổ đĩa?`))return;await api('POST','/api/purge',{});await refresh()})},`Xoá hẳn ${rej} ảnh đã bỏ`):null);
   fill($('#grid'),...L.slice(page*PER,page*PER+PER).map(f=>thumb(f,ids)));
   if(!L.length)$('#grid').append(el('p',{className:'dim'},S.frames.length?'Không có ảnh nào khớp bộ lọc.':'Chưa có ảnh. Hãy cắt ở tab Video.'));
@@ -262,8 +277,36 @@ function renderGrid(){
   fill($('#pager'),...(P>1?[el('button',{disabled:!page,onclick:()=>{page--;renderGrid();$('#sec-grid').scrollTop=0}},'Trang trước'),`${page+1}/${P}`,
     el('button',{disabled:page>=P-1,onclick:()=>{page++;renderGrid();$('#sec-grid').scrollTop=0}},'Trang sau')]:[]));
 }
-const prelabelAsk=act(async()=>{const w=prompt('Tên hoặc đường dẫn file model (.pt). Chỉ vẽ cho ảnh chưa ai sửa.',localStorage.weights||'yolo26l.pt');if(!w)return;
-  localStorage.weights=w;await api('POST','/api/prelabel',{weights:w.trim()});poll()});
+let run={model:localStorage.model||'',conf:.25,imgsz:960};
+const modelName=()=>S.models.some(m=>m.name===run.model)?run.model:(S.models[0]||{}).name;
+function prelabelBar(L){
+  if(!S.models.length)return [el('button',{onclick:act(()=>show('model'))},'Thêm model để vẽ box sẵn')];
+  const pool=sel.size?L.filter(f=>sel.has(f.id)):L,ids=pool.filter(f=>f.status==='todo'&&!f.touched).map(f=>f.id);
+  return [el('select',{'aria-label':'Model',onchange:e=>{run.model=localStorage.model=e.target.value}},S.models.map(m=>el('option',{value:m.name,selected:m.name===modelName()},m.name))),
+    el('button',{id:'prelabel',disabled:!ids.length,title:'Ảnh đã có người sửa hoặc đã duyệt không bị thay đổi',onclick:act(async()=>{await api('POST','/api/prelabel',{model:modelName(),conf:run.conf,imgsz:run.imgsz,ids});poll()})},`Vẽ box sẵn cho ${ids.length} ảnh`)];
+}
+
+/* ---------- models ---------- */
+function renderModels(){
+  const file=el('input',{type:'file',accept:'.pt',hidden:true,onchange:act(async e=>{const f=e.target.files[0];if(!f)return;toast('Đang sao chép '+f.name);await api('PUT','/api/upload-model?name='+encodeURIComponent(f.name),f,true);poll()})});
+  const have=new Set(S.models.map(m=>m.name));
+  fill($('#sec-model'),el('div',{className:'card'},el('strong',{},'Thêm model để tự vẽ box'),
+      el('p',{className:'dim'},'Nhận file .pt của Ultralytics YOLO, ví dụ teacher của nhóm. App chép model vào thư mục dữ liệu. File .pt có thể chứa mã chạy được, nên chỉ thêm file từ người bạn tin.'),
+      el('div',{className:'row'},el('button',{className:'main',id:'madd',onclick:act(async()=>{if(!native())return file.click();const p=(await window.pywebview.api.pick('model')||[])[0];if(p){await api('POST','/api/models',{path:p});poll()}})},'Chọn file model'),file,
+        ...Object.entries(S.samples).filter(([n])=>!have.has(n)).map(([n,d])=>el('button',{onclick:act(async()=>{await api('POST','/api/models',{sample:n});poll()})},`Tải ${n} (${d})`)),
+        el('button',{onclick:act(()=>api('POST','/api/open',{what:'models'}))},'Mở thư mục model'))),
+    S.models.length?el('div',{className:'card row'},el('strong',{},'Khi vẽ box sẵn'),
+      'Chỉ giữ box có điểm từ',el('input',{type:'number',min:.01,max:.95,step:.05,value:run.conf,'aria-label':'Điểm tối thiểu',onchange:e=>{run.conf=Math.min(.95,Math.max(.01,+e.target.value||.25));renderModels()}}),
+      'Cỡ ảnh đưa vào model',el('select',{'aria-label':'Cỡ ảnh',onchange:e=>run.imgsz=+e.target.value},[640,960,1280].map(n=>el('option',{value:n,selected:n===run.imgsz},n))),
+      el('span',{className:'dim'},'Cỡ lớn bắt xe xa tốt hơn nhưng chậm hơn.'),el('button',{className:'main',disabled:!S.frames.length,onclick:act(()=>{filt=blank();page=0;return show('grid')})},'Sang tab Ảnh để chạy')):null,
+    S.models.map(m=>{const n=Object.keys(m.mapping).length,few=Object.keys(m.classes).length<=12;
+      const row=([i,name])=>el('label',{},el('span',{},name),el('select',{onchange:act(async e=>{const map={...m.mapping};if(e.target.value==='')delete map[i];else map[i]=+e.target.value;await api('POST','/api/models/'+encodeURIComponent(m.name),{mapping:map});await refresh()})},
+        el('option',{value:'',selected:!(i in m.mapping)},'Bỏ qua'),[0,1].map(c=>el('option',{value:c,selected:m.mapping[i]===c},CLS[c][0]))));
+      return el('div',{className:'card model'},el('div',{className:'row'},el('strong',{},m.name),el('span',{className:'dim'},`${(m.bytes/1e6).toFixed(0)} MB, ${Object.keys(m.classes).length} lớp${m.used?`, đã vẽ ${m.used} ảnh`:''}`),el('span',{className:'grow'}),
+          el('button',{onclick:act(async()=>{if(!confirm(`Xoá model ${m.name} khỏi app? Nhãn đã vẽ vẫn giữ.`))return;await api('DELETE','/api/models/'+encodeURIComponent(m.name),{});await refresh()})},'Xoá')),
+        el('div',{style:n?'':'color:var(--lv)'},n?Object.entries(m.mapping).map(([i,c])=>`${m.classes[i]} → ${CLS[c][0]}`).join(', '):'Chưa ghép lớp nào. Hãy chọn ở dưới, nếu không model không dùng được.'),
+        el('details',{open:!n||few&&n<Object.keys(m.classes).length},el('summary',{},'Sửa cách ghép lớp'),el('div',{id:'maps'},Object.entries(m.classes).map(row))))}));
+}
 
 /* ---------- editor ---------- */
 const cv=$('#cv'),cx=cv.getContext('2d');
@@ -293,7 +336,7 @@ function save(extra){
   saving=p;return p;
 }
 const flush=()=>E.dirty?save():saving;
-function touched(){E.dirty=true;clearTimeout(saveT);saveT=setTimeout(act(save),600);draw();renderSide()}
+function touched(){E.dirty=true;clearTimeout(saveT);saveT=setTimeout(act(save),250);draw();renderSide()}
 const snap=()=>{E.undo.push(JSON.stringify(E.boxes));if(E.undo.length>100)E.undo.shift()};
 async function go(d){await flush();const n=E.i+d;if(n<0||n>=E.queue.length){toast(d>0?'Hết danh sách':'Đây là ảnh đầu tiên');return}E.i=n;openEditor()}
 async function mark(status){
@@ -396,25 +439,58 @@ addEventListener('keyup',e=>{if(e.code==='Space')space=false});
 addEventListener('beforeunload',e=>{if(E.dirty){act(save)();e.preventDefault()}});
 
 /* ---------- stats + export ---------- */
-function renderOut(){
+let R={list:[],name:null,rows:[],split:'',weather:'',page:0};
+async function renderOut(){
   const done=S.frames.filter(f=>f.status==='done'),W=Object.keys(VI.weather);
-  const table=(title,rows,test)=>el('div',{className:'card'},el('strong',{},title),el('table',{style:'margin-top:8px'},
+  const table=(title,rows,test)=>el('div',{},el('div',{className:'dim',style:'margin:10px 0 4px'},title),el('table',{},
     el('tr',{},el('th',{},''),W.map(w=>el('th',{},VI.weather[w])),el('th',{},'Tổng')),
     rows.map(([k,l])=>{const L=done.filter(f=>test(f,k));return el('tr',{},el('td',{},l),W.map(w=>el('td',{},L.filter(f=>f.weather===w).length||'')),el('td',{},L.length))})));
   const cnt=c=>done.reduce((a,f)=>a+f.boxes.filter(b=>b.cls===c).length,0);
-  const nosplit=done.filter(f=>!f.split).length,novid=S.videos.filter(v=>v.n&&!v.channel).length;
-  const ign=el('select',{},[['mask','Tô xám vùng bỏ qua'],['drop','Bỏ cả ảnh, giống data-v6'],['keep','Giữ nguyên ảnh']].map(([k,v])=>el('option',{value:k},v)));
+  const nosplit=done.filter(f=>!f.split).length,noweather=done.filter(f=>!f.weather).length,novid=S.videos.filter(v=>v.n&&!v.channel).length;
+  const warn=t=>el('p',{style:'color:var(--lv);margin:6px 0'},t);
+  const ign=el('select',{'aria-label':'Vùng bỏ qua'},[['mask','Tô xám vùng bỏ qua'],['drop','Bỏ cả ảnh có vùng bỏ qua'],['keep','Giữ nguyên ảnh']].map(([k,v])=>el('option',{value:k},v)));
+  R.list=await api('GET','/api/results');if(tab!=='out')return;
   fill($('#sec-out'),
-    el('p',{},`${S.frames.length} ảnh: ${done.length} đã duyệt, ${S.frames.filter(f=>f.status==='todo').length} chưa duyệt, ${S.frames.filter(f=>f.status==='rejected').length} đã bỏ. Trong ảnh đã duyệt có ${cnt(0)} Car, ${cnt(1)} LargeVehicle, ${cnt(-1)} vùng bỏ qua.`),
-    table('Ảnh đã duyệt theo tập',[...Object.keys(VI.split).map(s=>[s,s]),['','Chưa chọn tập']],(f,k)=>f.split===k),
-    table('Ảnh đã duyệt theo mức độ',[...Object.entries(VI.severity),['','Chưa ghi']],(f,k)=>f.severity===k),
-    el('div',{className:'card'},el('strong',{},'Xuất nhãn YOLO'),
-      el('p',{className:'dim'},'Chỉ xuất ảnh đã duyệt, có thời tiết và video đã chọn tập. Vùng bỏ qua cần được xử lý, vì nếu giữ nguyên thì model học các xe mờ trong đó là nền.'),
-      nosplit?el('p',{style:'color:var(--lv)'},`${nosplit} ảnh đã duyệt sẽ không được xuất vì video chưa chọn tập.`):null,
-      novid?el('p',{style:'color:var(--lv)'},`${novid} video chưa ghi tên kênh, nên tool chưa kiểm tra được chuyện trùng kênh giữa train và test.`):null,
-      el('div',{className:'row'},ign,el('button',{className:'main',disabled:!done.length,onclick:act(async()=>{await api('POST','/api/export',{ignore:ign.value});poll()})},'Xuất')),
-      el('p',{className:'dim'},'Thư mục làm việc: '+S.workspace)));
+    el('div',{className:'card'},el('strong',{},'Tiến độ gán nhãn'),
+      el('p',{},`${S.frames.length} ảnh: ${done.length} đã duyệt, ${S.frames.filter(f=>f.status==='todo').length} chưa duyệt, ${S.frames.filter(f=>f.status==='rejected').length} đã bỏ. Trong ảnh đã duyệt có ${cnt(0)} Car, ${cnt(1)} LargeVehicle, ${cnt(-1)} vùng bỏ qua.`),
+      el('div',{className:'row',style:'gap:28px;align-items:start'},table('Đã duyệt theo tập',[...Object.keys(VI.split).map(s=>[s,s]),['','Chưa chọn tập']],(f,k)=>f.split===k),
+        table('Đã duyệt theo mức độ',[...Object.entries(VI.severity),['','Chưa ghi']],(f,k)=>f.severity===k))),
+    el('div',{className:'card'},el('strong',{},'Lưu kết quả mới'),
+      el('p',{className:'dim'},'Gồm mọi ảnh đã duyệt, đã ghi thời tiết và có video đã chọn tập. Mỗi lần lưu tạo một thư mục riêng, bản cũ vẫn còn.'),
+      nosplit?warn(`${nosplit} ảnh đã duyệt sẽ không có trong kết quả vì video chưa chọn tập train, val hoặc test (chọn ở tab Video).`):null,
+      noweather?warn(`${noweather} ảnh đã duyệt chưa ghi thời tiết nên cũng không có trong kết quả.`):null,
+      novid?warn(`${novid} video chưa ghi tên kênh, nên app chưa kiểm tra được chuyện trùng kênh giữa train và test.`):null,
+      el('div',{className:'row'},ign,el('button',{className:'main',id:'export',disabled:!done.length,onclick:act(async()=>{await api('POST','/api/export',{ignore:ign.value});poll()})},'Lưu kết quả'),
+        el('button',{onclick:act(()=>api('POST','/api/open',{what:'results'}))},'Mở thư mục kết quả')),
+      el('p',{className:'dim',style:'overflow-wrap:anywhere;margin-bottom:0'},'Nằm ở: '+S.workspace+' → results')),
+    el('div',{id:'viewer'}));
+  if(R.list.length)await openResult(R.list.some(r=>r.name===R.name)?R.name:R.list[0].name);
+  else fill($('#viewer'),el('p',{className:'dim'},'Chưa lưu kết quả nào.'));
 }
+const nice=n=>n.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/,'$3/$2/$1 $4:$5:$6');
+async function openResult(name){const rows=await api('GET','/api/results/'+name);R={...R,name,rows,split:'',weather:'',page:0};renderResult()}
+const rboxes=r=>[...r.boxes.map((b,i)=>({x1:b[0],y1:b[1],x2:b[2],y2:b[3],cls:r.labels[i],difficult:r.difficult[i]})),...r.ignore_boxes.map(b=>({x1:b[0],y1:b[1],x2:b[2],y2:b[3],cls:-1}))];
+const rimg=r=>`/result/${R.name}/${r.image_path}`;
+function renderResult(){
+  const v=$('#viewer');if(!v)return;const L=R.rows.filter(r=>(!R.split||r.split===R.split)&&(!R.weather||r.weather===R.weather)),P=Math.ceil(L.length/PER);
+  const go=k=>x=>{R[k]=x;R.page=0;renderResult()},turn=d=>()=>{R.page+=d;renderResult();v.scrollIntoView()};
+  fill(v,el('div',{className:'row'},el('strong',{},'Xem kết quả đã lưu'),
+      el('select',{id:'rpick','aria-label':'Kết quả',onchange:act(e=>openResult(e.target.value))},R.list.map(r=>el('option',{value:r.name,selected:r.name===R.name},`${nice(r.name)} (${r.images} ảnh)`))),
+      pick('split',R.split,go('split'),'Mọi tập'),pick('weather',R.weather,go('weather'),'Mọi thời tiết'),el('span',{className:'dim'},`${L.length} ảnh, ${L.reduce((a,r)=>a+r.labels.length,0)} box`),
+      el('span',{className:'grow'}),el('button',{onclick:act(()=>api('POST','/api/open',{result:R.name}))},'Mở thư mục này'),
+      el('button',{onclick:act(async()=>{if(!confirm('Xoá bản kết quả này? Ảnh và nhãn đang làm trong app không bị ảnh hưởng.'))return;await api('DELETE','/api/results/'+R.name,{});R.name=null;await refresh()})},'Xoá bản này')),
+    el('div',{style:'display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin-top:12px'},L.slice(R.page*PER,R.page*PER+PER).map((r,i)=>
+      el('div',{className:'th rs',onclick:()=>light(L,R.page*PER+i)},el('div',{className:'im'},el('img',{loading:'lazy',src:rimg(r),alt:r.sample_id}),overlay(r.width,r.height,rboxes(r))),
+        el('div',{className:'cap'},el('span',{},r.split),el('span',{className:'dim'},[VI.weather[r.weather],VI.severity[r.weather_severity]].filter(Boolean).join(', ')),el('span',{},r.labels.length+' box'))))),
+    P>1?el('div',{className:'row',style:'margin:14px 0'},el('button',{disabled:!R.page,onclick:turn(-1)},'Trang trước'),`${R.page+1}/${P}`,el('button',{disabled:R.page>=P-1,onclick:turn(1)},'Trang sau')):null);
+}
+let LB=null;
+function light(L,i){LB={L,i};const r=L[i],b=$('#light');b.hidden=false;
+  fill(b,el('div',{className:'im'},el('img',{src:rimg(r),alt:r.sample_id}),overlay(r.width,r.height,rboxes(r))),
+    el('div',{className:'row'},el('button',{disabled:!i,onclick:()=>light(L,i-1)},'←'),`${i+1}/${L.length} · ${r.sample_id} · ${r.split} · ${VI.weather[r.weather]}`,el('button',{disabled:i>=L.length-1,onclick:()=>light(L,i+1)},'→'),el('button',{onclick:unlight},'Đóng')))}
+function unlight(){LB=null;$('#light').hidden=true}
+$('#light').onclick=e=>{if(e.target.id==='light')unlight()};
+addEventListener('keydown',e=>{if(!LB)return;const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(e.key==='Escape')unlight();else if(d&&LB.L[LB.i+d])light(LB.L,LB.i+d);else return;e.preventDefault()});
 act(()=>show('video'))();poll();
 </script>
 </body>

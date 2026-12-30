@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Local tool to cut weather videos into frames, review / manage them, fix the boxes and export YOLO labels.
 
-    python labeler.py [--workspace ~/weather-labels] [--port 8765]                 # web UI on 127.0.0.1
-    python labeler.py prelabel --workspace ~/weather-labels --weights best.pt      # draw first boxes (e.g. on a GPU)
+    python app.py                                     # the desktop app (own window, model and result folders)
+    python labeler.py [--workspace DIR]               # same thing in the browser, standard library + ffmpeg only
+    python labeler.py prelabel --weights best.pt      # draw first boxes from the command line (e.g. on a GPU)
 
-Needs Python >= 3.9 and ffmpeg (on PATH, or ``pip install imageio-ffmpeg``). ``ultralytics`` only for pre-labelling.
-Workspace: ``labels.db`` (all labels), ``videos/``, ``frames/``, ``thumbs/``, ``exports/``, ``backups/``.
+Needs Python >= 3.9 and ffmpeg (on PATH, or ``pip install imageio-ffmpeg``). ``ultralytics`` only to run models.
+Workspace: ``labels.db`` (all labels), ``videos/``, ``frames/``, ``thumbs/``, ``models/``, ``results/``, ``backups/``.
 """
 from __future__ import annotations
 
@@ -29,6 +30,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
+DATA_DIR = "WeatherLabeler-data"
+OLD_WORKSPACE = Path("~/weather-labels")   # default of the first, script-only version
+SAMPLE_MODELS = {"yolo26n.pt": "nhanh, 6 MB", "yolo26l.pt": "chính xác hơn, 53 MB"}       # COCO checkpoints
+SAMPLE_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/"
+NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}   # no console flash per ffmpeg call
 CLASSES = ["Car", "LargeVehicle"]          # car2-v1, same ids as data-v6
 IGNORE = -1                                # region where vehicles cannot be told apart
 WEATHER = {"clear": "benign", "rain": "rain", "fog": "fog", "snow": "snow"}   # pool -> weather_protocol
@@ -51,6 +57,7 @@ CREATE TABLE IF NOT EXISTS frames(
   boxes TEXT DEFAULT '[]', touched INT DEFAULT 0, prelabel TEXT DEFAULT '', updated REAL);
 CREATE INDEX IF NOT EXISTS frames_video ON frames(video_id, t);
 CREATE TABLE IF NOT EXISTS marks(video_id TEXT NOT NULL, ms INT NOT NULL, PRIMARY KEY(video_id, ms));
+CREATE TABLE IF NOT EXISTS models(name TEXT PRIMARY KEY, classes TEXT NOT NULL, mapping TEXT NOT NULL, added REAL);
 """
 
 
@@ -71,7 +78,7 @@ def ffmpeg_exe() -> str:
 
 
 def run_ffmpeg(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run([ffmpeg_exe(), "-hide_banner", "-nostdin", *args], capture_output=True)
+    return subprocess.run([ffmpeg_exe(), "-hide_banner", "-nostdin", *args], capture_output=True, **NO_WINDOW)
 
 
 def probe_duration(path: Path) -> float:
@@ -142,11 +149,36 @@ def clean_boxes(boxes: list, w: int, h: int) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------ models
+def load_yolo(path: Path):
+    os.environ.setdefault("YOLO_AUTOINSTALL", "false")      # never pip install from inside the app
+    os.environ.setdefault("YOLO_OFFLINE", "true")
+    try:
+        from ultralytics import YOLO
+    except ImportError:
+        raise UserError("Bản chạy bằng Python cần cài thêm: pip install ultralytics") from None
+    return YOLO(str(path))
+
+
+def guess_mapping(classes: dict[str, str]) -> dict[str, int]:
+    names = {n.lower() for n in classes.values()}
+    table = {c.lower(): i for i, c in enumerate(CLASSES)} if {c.lower() for c in CLASSES} <= names else COCO_TO_CLASS
+    return {i: table[n.lower()] for i, n in classes.items() if n.lower() in table}
+
+
+def open_folder(path: Path) -> None:
+    if os.name == "nt":
+        os.startfile(path)  # noqa: S606 - opens Explorer
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+
+
 # ------------------------------------------------------------------ workspace
 class Workspace:
     def __init__(self, root: Path):
         self.root = root.expanduser().resolve()
-        for d in ("videos", "frames", "thumbs", "exports", "backups"):
+        for d in ("videos", "frames", "thumbs", "models", "results", "backups"):
             (self.root / d).mkdir(parents=True, exist_ok=True)
         self.db_path = self.root / "labels.db"
         if self.db_path.exists():
@@ -199,7 +231,7 @@ class Workspace:
         if not p.is_file() or p.suffix.lower() not in VIDEO_EXT:
             raise UserError(f"Không phải file video: {p}")
         duration = probe_duration(p)
-        stored = str(p.relative_to(self.root)) if self.root in p.parents else str(p)
+        stored = p.relative_to(self.root).as_posix() if self.root in p.parents else str(p)
         info = {}
         side = p.with_name(p.stem + ".info.json")      # written by yt-dlp --write-info-json
         if side.is_file():
@@ -259,7 +291,10 @@ class Workspace:
         """Only files inside the workspace are removed; a video added by path stays where it is."""
         v = self.video(vid)
         if not Path(v["path"]).is_absolute():
-            (self.root / v["path"]).unlink(missing_ok=True)
+            try:
+                (self.root / v["path"]).unlink(missing_ok=True)
+            except PermissionError:            # Windows: the player still holds the file
+                raise UserError("File video đang được mở. Đợi vài giây rồi thử lại") from None
         elif keep_frames:
             raise UserError("Video nằm ngoài thư mục làm việc nên tool không xoá")
         if keep_frames:
@@ -369,37 +404,163 @@ class Workspace:
             self.thumb(r).unlink(missing_ok=True)
         return len(rows)
 
-    # -------------------------------------------------------------- pre-labelling
-    def prelabel(self, job: "Job", weights: str, conf: float = 0.25, imgsz: int = 960, device: str | None = None) -> str:
-        """Fill frames nobody has edited yet; a frame a person touched or finished is never overwritten."""
+    # -------------------------------------------------------------- models
+    def list_models(self) -> list[dict]:
+        with self.db() as c:
+            rows = [dict(r) for r in c.execute("SELECT * FROM models ORDER BY added")]
+            used = {r[0]: r[1] for r in c.execute("SELECT prelabel, COUNT(*) FROM frames GROUP BY prelabel")}
+        out = []
+        for r in rows:
+            p = self.root / "models" / r["name"]
+            if p.is_file():
+                out.append({"name": r["name"], "classes": json.loads(r["classes"]), "mapping": json.loads(r["mapping"]),
+                            "bytes": p.stat().st_size, "used": used.get(r["name"], 0)})
+        return out
+
+    def add_model(self, job: "Job", path: str) -> str:
+        """Copy a .pt into models/, read its class names and guess the mapping to Car / LargeVehicle."""
+        src = Path(path.strip().strip("'\"")).expanduser()
+        if src.suffix.lower() != ".pt" or not src.is_file():
+            raise UserError(f"Không phải file model .pt: {src}")
+        dst = self.root / "models" / src.name
+        copied = src.resolve() != dst.resolve()
+        if copied:
+            if dst.exists():
+                raise UserError(f"Đã có model tên {src.name}. Đổi tên file mới hoặc xoá model cũ")
+            shutil.copyfile(src, dst)
         try:
-            from ultralytics import YOLO
+            classes = {str(int(i)): str(n) for i, n in load_yolo(dst).names.items()}
+        except Exception as e:  # noqa: BLE001 - any broken or foreign file ends here
+            dst.unlink(missing_ok=True)
+            if isinstance(e, UserError):
+                raise
+            traceback.print_exc()
+            raise UserError(f"Không đọc được model {src.name}: {type(e).__name__}: {str(e)[:200]}") from None
+        mapping = guess_mapping(classes)
+        with self.db() as c:
+            c.execute("INSERT OR REPLACE INTO models VALUES(?,?,?,?)", (dst.name, json.dumps(classes), json.dumps(mapping), time.time()))
+        return f"Đã thêm model {dst.name}" + ("" if mapping else ". Hãy chọn lớp nào là Car, lớp nào là LargeVehicle")
+
+    def download_model(self, job: "Job", name: str) -> str:
+        if name not in SAMPLE_MODELS:
+            raise UserError("Không có model mẫu này")
+        dst = self.root / "models" / name
+        if dst.exists():
+            raise UserError("Model này đã có")
+        import ssl
+        import urllib.request
+        try:
+            import certifi                      # a packaged app has no system certificate path
+            ctx = ssl.create_default_context(cafile=certifi.where())
         except ImportError:
-            raise UserError("Muốn vẽ box sẵn thì cần cài thêm: pip install ultralytics") from None
-        model = YOLO(str(Path(weights).expanduser()) if os.sep in weights or "~" in weights else weights)
-        names = model.names
-        if set(CLASSES) <= set(names.values()):
-            mapping = {i: CLASSES.index(n) for i, n in names.items() if n in CLASSES}
-        else:
-            mapping = {i: COCO_TO_CLASS[n] for i, n in names.items() if n in COCO_TO_CLASS}
+            ctx = ssl.create_default_context()
+        tmp = dst.with_name(name + ".part")
+        try:
+            with urllib.request.urlopen(SAMPLE_URL + name, timeout=60, context=ctx) as r, open(tmp, "wb") as fh:
+                job.total = int(r.headers.get("Content-Length") or 0) >> 20
+                while chunk := r.read(1 << 18):
+                    if job.cancelled:
+                        return "Đã dừng tải"
+                    fh.write(chunk)
+                    job.done = fh.tell() >> 20
+            tmp.rename(dst)
+        except OSError as e:
+            raise UserError(f"Không tải được model: {e}") from None
+        finally:
+            tmp.unlink(missing_ok=True)
+        return self.add_model(job, str(dst))
+
+    def set_mapping(self, name: str, mapping: dict) -> None:
+        clean = {str(int(k)): int(v) for k, v in mapping.items()}
+        if any(v not in range(len(CLASSES)) for v in clean.values()):
+            raise UserError("Lớp không hợp lệ")
+        with self.db() as c:
+            if not c.execute("UPDATE models SET mapping=? WHERE name=?", (json.dumps(clean), name)).rowcount:
+                raise UserError("Không tìm thấy model")
+
+    def delete_model(self, name: str) -> None:
+        with self.db() as c:
+            if not c.execute("DELETE FROM models WHERE name=?", (name,)).rowcount:
+                raise UserError("Không tìm thấy model")
+        (self.root / "models" / name).unlink(missing_ok=True)
+
+    def prelabel(self, job: "Job", name: str, conf: float = 0.25, imgsz: int = 960, device: str | None = None,
+                 ids: list[str] | None = None) -> str:
+        """Fill frames nobody has edited yet; a frame a person touched or finished is never overwritten."""
+        info = next((m for m in self.list_models() if m["name"] == name), None)
+        if not info:
+            raise UserError("Hãy chọn một model")
+        mapping = {int(k): v for k, v in info["mapping"].items()}
         if not mapping:
-            raise UserError(f"Model không có lớp xe nào dùng được: {list(names.values())[:10]}")
+            raise UserError("Model này chưa ghép lớp. Vào tab Model, chọn lớp nào là Car, lớp nào là LargeVehicle")
         with self.db() as c:
             rows = c.execute("SELECT id,video_id,width,height FROM frames WHERE status='todo' AND touched=0").fetchall()
+        if ids is not None:
+            wanted = set(ids)
+            rows = [r for r in rows if r["id"] in wanted]
+        if not rows:
+            raise UserError("Không còn ảnh nào chưa có người sửa để vẽ box")
+        model = load_yolo(self.root / "models" / name)
         job.total, n = len(rows), 0
-        tag = Path(weights).name
         for r in rows:
             if job.cancelled:
                 break
-            res = model.predict(str(self.image(r)), conf=conf, imgsz=imgsz, classes=list(mapping), device=device, verbose=False)[0]
+            res = model.predict(str(self.image(r)), conf=conf, imgsz=imgsz, classes=list(mapping), device=device, verbose=False,
+                                save=False)[0]
             boxes = [dict(zip(("x1", "y1", "x2", "y2"), xy), cls=mapping[int(k)], score=s, src="model")
                      for xy, k, s in zip(res.boxes.xyxy.tolist(), res.boxes.cls.tolist(), res.boxes.conf.tolist())]
             boxes = clean_boxes(boxes, r["width"], r["height"])
             with self.db() as c:       # re-check: the person may have edited it meanwhile
                 n += c.execute("UPDATE frames SET boxes=?, prelabel=? WHERE id=? AND status='todo' AND touched=0",
-                               (json.dumps(boxes), tag, r["id"])).rowcount
+                               (json.dumps(boxes), name, r["id"])).rowcount
             job.done += 1
-        return f"Đã vẽ box sẵn cho {n} ảnh bằng {tag}"
+        return f"Đã vẽ box sẵn cho {n} ảnh bằng {name}"
+
+    # -------------------------------------------------------------- data of the first version
+    def old_data(self) -> bool:
+        old = OLD_WORKSPACE.expanduser()
+        if not (old / "labels.db").is_file() or old.resolve() == self.root:
+            return False
+        with self.db() as c:
+            return not c.execute("SELECT 1 FROM videos LIMIT 1").fetchone()
+
+    def import_old(self, job: "Job") -> str:
+        """Move files (instant on one disk) and copy the database; the old labels.db stays as a spare."""
+        if not self.old_data():
+            raise UserError("Không có dữ liệu cũ để chuyển, hoặc app đã có video")
+        old = OLD_WORKSPACE.expanduser()
+        for name, new in (("videos", "videos"), ("frames", "frames"), ("thumbs", "thumbs"), ("exports", "results")):
+            for item in list((old / name).iterdir()) if (old / name).is_dir() else []:
+                if not (self.root / new / item.name).exists():
+                    shutil.move(str(item), str(self.root / new / item.name))
+        src = sqlite3.connect(old / "labels.db")
+        dst = sqlite3.connect(self.db_path)
+        src.backup(dst)
+        src.close()
+        dst.executescript(SCHEMA)
+        dst.close()
+        return "Đã chuyển dữ liệu cũ vào app"
+
+    # -------------------------------------------------------------- results
+    def result_dir(self, name: str) -> Path:
+        p = self.root / "results" / name
+        if not re.fullmatch(r"[0-9-]+", name) or not (p / "manifest.jsonl").is_file():
+            raise UserError("Không tìm thấy kết quả này")
+        return p
+
+    def list_results(self) -> list[dict]:
+        out = []
+        for p in sorted((self.root / "results").iterdir(), reverse=True):
+            if re.fullmatch(r"[0-9-]+", p.name) and (p / "manifest.jsonl").is_file():
+                with open(p / "manifest.jsonl", encoding="utf-8") as fh:
+                    out.append({"name": p.name, "images": sum(1 for _ in fh), "path": str(p)})
+        return out
+
+    def read_result(self, name: str) -> list[dict]:
+        keys = ("sample_id", "image_path", "width", "height", "split", "weather", "weather_severity", "timeofday", "boxes", "labels",
+                "difficult", "ignore_boxes")
+        with open(self.result_dir(name) / "manifest.jsonl", encoding="utf-8") as fh:
+            return [{k: r.get(k) for k in keys} for r in map(json.loads, fh)]
 
     # -------------------------------------------------------------- export
     def export(self, job: "Job", ignore: str = "mask") -> str:
@@ -412,7 +573,7 @@ class Workspace:
         skipped = len(frames) - len(ready)
         if not ready:
             raise UserError("Chưa có ảnh nào vừa duyệt xong, vừa có thời tiết và video đã chọn tập train/val/test")
-        out = self.root / "exports" / time.strftime("%Y%m%d-%H%M%S")
+        out = self.root / "results" / time.strftime("%Y%m%d-%H%M%S")
         part = out.with_name(out.name + ".part")
         part.mkdir(parents=True)
         job.total, dropped, rows = len(ready), 0, []
@@ -615,16 +776,16 @@ class Handler(BaseHTTPRequestHandler):
     def json(self) -> dict:
         return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
 
-    def upload(self, name: str) -> str:
-        name = re.sub(r"[/\\\0:]", "_", name).lstrip(".")
-        if Path(name).suffix.lower() not in VIDEO_EXT:
-            raise UserError("Chỉ nhận file " + ", ".join(sorted(VIDEO_EXT)))
-        dst = self.ws.root / "videos" / name
+    def upload(self, name: str, folder: str, allowed: set[str]) -> Path:
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).lstrip(".")
+        if Path(name).suffix.lower() not in allowed:
+            raise UserError("Chỉ nhận file " + ", ".join(sorted(allowed)))
+        dst = self.ws.root / folder / name
         if dst.exists():
-            raise UserError("File cùng tên đã có trong thư mục videos")
+            raise UserError(f"Đã có file tên {name} trong app")
         left = int(self.headers["Content-Length"])
         if left > shutil.disk_usage(self.ws.root).free - (1 << 28):
-            raise UserError("Ổ đĩa không đủ chỗ. Hãy dán đường dẫn file để dùng tại chỗ, không cần sao chép")
+            raise UserError("Ổ đĩa không đủ chỗ để sao chép file này")
         tmp = dst.with_name(dst.name + ".part")
         try:
             with open(tmp, "wb") as fh:
@@ -637,11 +798,7 @@ class Handler(BaseHTTPRequestHandler):
             tmp.rename(dst)
         finally:
             tmp.unlink(missing_ok=True)
-        try:
-            return self.ws.add_video(str(dst))
-        except UserError:
-            dst.unlink()
-            raise
+        return dst
 
     def route(self, method: str, p: list[str], q: dict) -> None:
         ws, ok = self.ws, {"ok": True}
@@ -650,7 +807,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply((HERE / "index.html").read_bytes(), ctype="text/html; charset=utf-8")
             if p == ["api", "state"]:
                 return self.reply({"videos": ws.list_videos(), "frames": ws.list_frames(), "workspace": str(ws.root),
+                                   "models": ws.list_models(), "samples": SAMPLE_MODELS, "old_data": ws.old_data(),
                                    "free": shutil.disk_usage(ws.root).free})
+            if p == ["api", "results"]:
+                return self.reply(ws.list_results())
+            if p[:2] == ["api", "results"] and len(p) == 3:
+                return self.reply(ws.read_result(p[2]))
+            if p[0] == "result" and len(p) == 5 and p[2] == "images" and p[3] in SPLITS and re.fullmatch(r"[\w-]+\.jpg", p[4]):
+                return self.send_file(ws.result_dir(p[1]).joinpath(*p[2:]), "image/jpeg")
             if p == ["api", "job"]:
                 return self.reply(vars(self.jobs.job))
             if p[0] == "video" and len(p) == 2:
@@ -668,7 +832,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_file(ws.image(f) if p[0] == "image" else ws.thumb(f), "image/jpeg")
         elif p[0] == "api":
             if method == "PUT" and p == ["api", "upload"]:
-                return self.reply({"id": self.upload(q["name"])})
+                dst = self.upload(q["name"], "videos", VIDEO_EXT)
+                try:
+                    return self.reply({"id": ws.add_video(str(dst))})
+                except UserError:
+                    dst.unlink()
+                    raise
+            if method == "PUT" and p == ["api", "upload-model"]:
+                if self.jobs.job.running:
+                    self.close_connection = True
+                    raise UserError("Đang có việc khác chạy, đợi xong rồi thêm model")
+                self.jobs.start("model", ws.add_model, str(self.upload(q["name"], "models", {".pt"})))
+                return self.reply(ok)
             d = self.json()
             if method == "POST" and p == ["api", "videos"]:
                 return self.reply({"id": ws.add_video(d["path"])})
@@ -694,8 +869,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(ok)
             if method == "POST" and p == ["api", "purge"]:
                 return self.reply({"n": ws.purge_rejected()})
+            if method == "POST" and p == ["api", "models"]:
+                if "sample" in d:
+                    self.jobs.start("download", ws.download_model, d["sample"])
+                else:
+                    self.jobs.start("model", ws.add_model, d["path"])
+                return self.reply(ok)
+            if p[1] == "models" and len(p) == 3 and method in ("POST", "DELETE"):
+                if self.jobs.job.running:
+                    raise UserError("Đang có việc khác chạy, đợi xong rồi sửa model")
+                if method == "POST":
+                    ws.set_mapping(p[2], d["mapping"])
+                else:
+                    ws.delete_model(p[2])
+                return self.reply(ok)
             if method == "POST" and p == ["api", "prelabel"]:
-                self.jobs.start("prelabel", ws.prelabel, d["weights"], float(d.get("conf", 0.25)))
+                self.jobs.start("prelabel", ws.prelabel, d["model"], float(d.get("conf", 0.25)), int(d.get("imgsz", 960)), None, d.get("ids"))
+                return self.reply(ok)
+            if method == "POST" and p == ["api", "import-old"]:
+                self.jobs.start("import", ws.import_old)
+                return self.reply(ok)
+            if method == "DELETE" and p[1] == "results" and len(p) == 3:
+                shutil.rmtree(ws.result_dir(p[2]))
+                return self.reply(ok)
+            if method == "POST" and p == ["api", "open"]:
+                open_folder(ws.result_dir(d["result"]) if "result" in d else ws.root / {"models": "models", "results": "results"}.get(d.get("what"), "."))
                 return self.reply(ok)
             if method == "POST" and p == ["api", "export"]:
                 self.jobs.start("export", ws.export, d.get("ignore", "mask"))
@@ -708,6 +906,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = os.name != "nt"      # on Windows that flag would let two copies share the port
 
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], ConnectionError):     # browsers drop video connections all the time
@@ -722,10 +921,10 @@ def make_server(ws: Workspace, port: int) -> ThreadingHTTPServer:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?", choices=["serve", "prelabel"], default="serve")
-    ap.add_argument("--workspace", type=Path, default=Path("~/weather-labels"))
+    ap.add_argument("--workspace", type=Path, default=HERE / DATA_DIR)
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--weights", help="prelabel: .pt file, or an Ultralytics name such as yolo26l.pt")
+    ap.add_argument("--weights", help="prelabel: .pt file (copied into the models folder)")
     ap.add_argument("--conf", type=float, default=0.25)
     ap.add_argument("--imgsz", type=int, default=960)
     ap.add_argument("--device")
@@ -736,7 +935,10 @@ def main(argv: list[str] | None = None) -> int:
         if a.command == "prelabel":
             if not a.weights:
                 raise UserError("Thiếu --weights")
-            print(ws.prelabel(Job(), a.weights, a.conf, a.imgsz, a.device))
+            w = Path(a.weights)
+            if not (ws.root / "models" / w.name).exists():
+                print(ws.add_model(Job(), a.weights))
+            print(ws.prelabel(Job(), w.name, a.conf, a.imgsz, a.device))
             return 0
     except UserError as e:
         print(e, file=sys.stderr)

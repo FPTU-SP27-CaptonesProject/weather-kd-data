@@ -18,3 +18,6 @@ handoffs/
 out/
 raw_mirror/
 configs/*.local.yaml
+WeatherLabeler-data/
+tools/video_labeler/build/
+tools/video_labeler/dist/

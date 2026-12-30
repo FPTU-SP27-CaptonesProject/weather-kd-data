@@ -97,7 +97,7 @@ def test_export(ws, cut, mode):
         ws.export(vl.Job(), mode)                          # no split yet
     ws.update_video(cut, {"split": "train"})
     ws.export(vl.Job(), mode)
-    out, = (ws.root / "exports").iterdir()
+    out, = (ws.root / "results").iterdir()
     rows = {r["sample_id"]: r for r in map(json.loads, (out / "manifest.jsonl").read_text("utf-8").splitlines())}
     assert set(rows) == ({b} if mode == "drop" else {a, b})
     assert (out / rows[b]["label_path"]).read_text() == "1 0.234375 0.388889 0.156250 0.222222\n"
@@ -126,15 +126,17 @@ def test_mask_keeps_brightness(ws, tmp_path):
     assert all(abs(p - 114) <= 2 for p in new.getpixel((300, 250)))
 
 
-def test_prelabel_never_overwrites_a_person(ws, cut, monkeypatch):
+def test_models_and_prelabel(ws, cut, monkeypatch, tmp_path):
     class Vec(list):
         def tolist(self):
             return list(self)
 
     class YOLO:
-        names = {0: "person", 2: "car", 7: "truck"}
+        names = {0: "person", 2: "car", 7: "truck", 9: "tank"}
 
-        def __init__(self, w): pass
+        def __init__(self, w):
+            if "broken" in w:
+                raise RuntimeError("bad file")
 
         def predict(self, *a, classes, **k):
             assert classes == [2, 7]
@@ -144,9 +146,36 @@ def test_prelabel_never_overwrites_a_person(ws, cut, monkeypatch):
     a, b, c = [f["id"] for f in ws.list_frames()]
     ws.update_frames([a], {"boxes": []})                   # a person emptied it
     ws.update_frames([b], {"status": "done"})
+    for n in ("m.pt", "broken.pt"):
+        (tmp_path / n).write_bytes(b"x")
+    ws.add_model(vl.Job(), str(tmp_path / "m.pt"))
+    with pytest.raises(vl.UserError):
+        ws.add_model(vl.Job(), str(tmp_path / "broken.pt"))
+    m, = ws.list_models()                                  # the broken one leaves nothing behind
+    assert m["mapping"] == {"2": 0, "7": 1} and [p.name for p in (ws.root / "models").iterdir()] == ["m.pt"]
     ws.prelabel(vl.Job(), "m.pt")
     fr = {f["id"]: f["boxes"] for f in ws.list_frames()}
     assert fr[a] == [] and fr[b] == [] and fr[c][0]["cls"] == 1 and fr[c][0]["src"] == "model"
+
+
+def test_guess_mapping():
+    assert vl.guess_mapping({"0": "Car", "1": "LargeVehicle"}) == {"0": 0, "1": 1}
+    assert vl.guess_mapping({"0": "bus", "1": "train", "2": "Truck"}) == {"0": 1, "2": 1}
+    assert vl.guess_mapping({"0": "vehicle"}) == {}
+
+
+def test_import_old(ws, cut, tmp_path, monkeypatch):
+    fid = ws.list_frames()[0]["id"]
+    ws.update_frames([fid], {"boxes": [BOX]})
+    (ws.root / "exports").mkdir()
+    (ws.root / "exports" / "20260101-000000").mkdir()
+    monkeypatch.setattr(vl, "OLD_WORKSPACE", ws.root)
+    new = vl.Workspace(tmp_path / "new")
+    assert new.old_data()
+    new.import_old(vl.Job())
+    f = new.list_frames()[0]
+    assert len(f["boxes"]) == 1 and new.image(f).is_file() and not new.old_data()
+    assert (new.root / "results" / "20260101-000000").is_dir() and (ws.root / "labels.db").is_file()
 
 
 def test_delete_keeps_files_outside_workspace(ws, cut, tmp_path):
@@ -168,6 +197,14 @@ def test_http(ws, cut):
         assert req("GET", "/")[0] == 200
         assert req("GET", "/api/state", Host="evil.example")[0] == 403
         assert req("POST", "/api/purge", "{}")[0] == 403                     # another site cannot set X-Labeler
+        ws.update_video(cut, {"split": "train"})
+        ws.update_frames([f["id"] for f in ws.list_frames()], {"status": "done"})
+        ws.export(vl.Job())
+        name = json.loads(req("GET", "/api/results")[1])[0]["name"]
+        row = json.loads(req("GET", f"/api/results/{name}")[1])[0]
+        assert req("GET", f"/result/{name}/{row['image_path']}")[0] == 200
+        assert req("GET", f"/result/{name}/images/train/..%2f..%2fmanifest.jsonl")[0] == 404
+        assert req("GET", "/api/results/..")[0] == 400
         assert req("GET", "/image/..%2f..%2flabels.db")[0] == 404
         s, body, r = req("GET", f"/video/{cut}", Range="bytes=10-19")
         assert s == 206 and len(body) == 10 and r.getheader("Content-Range").startswith("bytes 10-19/")
