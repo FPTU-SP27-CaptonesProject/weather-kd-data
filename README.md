@@ -25,6 +25,9 @@ This module only reads it:
 
 The v4 builder below is unchanged.
 
+**Self-collected weather videos:** [tools/video_labeler](tools/video_labeler/README.md) is a local tool to cut frames,
+review them, fix boxes and export YOLO labels. It does not change any release.
+
 ## 1. Purpose and scope
 
 Builds the audited, versioned, **self-contained** `data-v4` release that every other module consumes. It also
