@@ -3,6 +3,7 @@ name: video-labeler
 on:
   push:
     paths: ["tools/video_labeler/**", "!tools/video_labeler/README.md", ".github/workflows/video-labeler.yml"]
+    branches: ["**"]                    # needed: with only `tags`, GitHub ignores pushes to branches
     tags: ["weather-labeler-v*"]        # a tag also publishes a release with direct download links
   workflow_dispatch:
 permissions:
