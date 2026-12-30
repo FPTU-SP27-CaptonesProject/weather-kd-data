@@ -1,0 +1,7 @@
+# Desktop app (app.py). The browser version (labeler.py) needs only ffmpeg.
+ultralytics==8.4.228      # = weather-kd-teachers
+torch>=2.2,<3
+torchvision
+imageio-ffmpeg>=0.6
+pywebview>=6,<7
+certifi

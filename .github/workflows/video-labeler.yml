@@ -1,0 +1,91 @@
+# Builds the Weather Labeler desktop app for macOS (Apple silicon) and Windows, and runs its self test on both.
+name: video-labeler
+on:
+  push:
+    paths: ["tools/video_labeler/**", "!tools/video_labeler/README.md", ".github/workflows/video-labeler.yml"]
+    branches: ["**"]                    # needed: with only `tags`, GitHub ignores pushes to branches
+    tags: ["weather-labeler-v*"]        # a tag also publishes a release with direct download links
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: video-labeler-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, name: WeatherLabeler-Mac}
+          - {os: windows-latest, name: WeatherLabeler-Windows}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/video_labeler
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tools/video_labeler/requirements-app.txt
+      - run: pip install -r requirements-app.txt "pyinstaller>=6.10,<7" pillow
+      - name: Build
+        run: |
+          DATA=$(python -c "import os; print('index.html' + os.pathsep + '.')")
+          # torchvision >= 0.29 names its operators *_stable; PyInstaller's hook only knows the old names
+          TV=$(python -c "import os, torchvision; print(os.path.join(os.path.dirname(torchvision.__file__), '*_stable.*') + os.pathsep + 'torchvision')")
+          pyinstaller --noconfirm --clean --windowed --name WeatherLabeler --icon icon.png \
+            --add-data "$DATA" --add-binary "$TV" --collect-data ultralytics --hidden-import ultralytics \
+            --copy-metadata ultralytics --collect-binaries imageio_ffmpeg --collect-data certifi app.py
+          mkdir -p out/WeatherLabeler
+          if [ "$RUNNER_OS" = macOS ]; then mv dist/WeatherLabeler.app out/WeatherLabeler/; else mv dist/WeatherLabeler/* out/WeatherLabeler/; fi
+          cp HUONG-DAN.txt out/WeatherLabeler/
+          du -sh out/WeatherLabeler
+      - name: Self test of the packaged app
+        run: |
+          EXE=out/WeatherLabeler/WeatherLabeler.app/Contents/MacOS/WeatherLabeler
+          [ "$RUNNER_OS" = macOS ] || EXE=out/WeatherLabeler/WeatherLabeler.exe
+          CODE=0; "$EXE" --self-test report.json || CODE=$?
+          cat report.json; rm -rf out/WeatherLabeler/WeatherLabeler-data
+          exit $CODE
+      - name: Zip
+        run: |
+          cd out
+          if [ "$RUNNER_OS" = macOS ]; then ditto -c -k --keepParent WeatherLabeler ${{ matrix.name }}.zip
+          else 7z a -mx=7 ${{ matrix.name }}.zip WeatherLabeler > /dev/null; fi
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: tools/video_labeler/out/${{ matrix.name }}.zip
+          compression-level: 0
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/weather-labeler-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'NOTES'
+          App cắt và gán nhãn video thời tiết. Tải bản cho máy của bạn, giải nén, rồi đọc `HUONG-DAN.txt`.
+
+          - **WeatherLabeler-Mac.zip**: Mac chip Apple (M1 trở lên)
+          - **WeatherLabeler-Windows.zip**: Windows 10, 11
+          NOTES
+          # The release may already exist when the tag was made on GitHub's "new release" page.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false \
+            --title "Weather Labeler ${GITHUB_REF_NAME#weather-labeler-}" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" out/*.zip --clobber

@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Weather Labeler</title>
+<style>
+:root{--bg:#14171a;--panel:#1d2226;--line:#333b41;--text:#e8ecee;--dim:#9aa6ad;--accent:#4cc2ff;--car:#4cc2ff;--lv:#ffb02e;--ign:#c58cff;--ok:#5fd38d;--bad:#ff7b72}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
+header{display:flex;gap:4px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line)}
+.tab span:empty{margin:0}.tab span:not(:empty){color:var(--lv);margin-left:6px}header .grow,.grow{flex:1}
+button,select,input,textarea{font:inherit;color:inherit;background:#262d32;border:1px solid var(--line);border-radius:6px;padding:5px 10px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
+button.main{background:#0b5c85;border-color:#0b5c85}button.on{border-color:var(--accent);background:#17394a}
+button.tab{background:none;border-color:transparent}button.tab.on{background:#262d32}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+input[type=number]{width:76px}input[type=checkbox]{accent-color:var(--accent)}
+main{flex:1;min-height:0}
+section{height:100%;overflow:auto;padding:14px}section[hidden]{display:none}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.dim{color:var(--dim)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
+#vlist{width:340px;flex:none;overflow:auto;padding:14px;border-right:1px solid var(--line)}
+#sec-video{padding:0}#sec-video:not([hidden]){display:flex}
+#vmain{flex:1;overflow:auto;padding:14px;min-width:0}
+.vitem{display:block;width:100%;text-align:left;margin-bottom:6px;overflow-wrap:anywhere}
+#player,#still{width:100%;max-height:52vh;background:#000;display:block;object-fit:contain}
+label.f{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--dim)}label.f>*{font-size:14px;color:var(--text)}
+#bar{position:sticky;top:-14px;z-index:3;background:var(--bg);padding:10px 0;margin:-10px 0 0}
+.seg{display:inline-flex}.seg button{border-radius:0;margin-left:-1px}.seg button:first-child{border-radius:6px 0 0 6px}.seg button:last-child{border-radius:0 6px 6px 0}.seg .on{z-index:1}
+.quick{display:flex;gap:6px;padding:0 8px 8px}.quick button{flex:1;padding:3px}
+#drop{position:fixed;inset:12px;border:3px dashed var(--accent);border-radius:12px;background:#0d1a22e8;display:flex;align-items:center;justify-content:center;font-size:22px;z-index:20;pointer-events:none}
+#toast button{margin-left:12px;padding:2px 10px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--th,230px),1fr));gap:10px;margin-top:12px}
+.th{position:relative;background:var(--panel);border:2px solid var(--line);border-radius:6px;overflow:hidden;cursor:pointer}
+.th.sel{border-color:var(--accent)}.th .im{position:relative}.th img{width:100%;display:block}.th svg{position:absolute;inset:0;width:100%;height:100%}
+.th input{position:absolute;top:6px;left:6px;width:20px;height:20px;z-index:1}
+.th .cap{padding:5px 8px;font-size:12px;display:flex;justify-content:space-between;gap:6px}
+.st-done{color:var(--ok)}.st-rejected{color:var(--bad)}.st-todo{color:var(--dim)}
+.th.rej img{opacity:.35}
+#line{position:relative;height:26px;background:#0d1012;border:1px solid var(--line);border-radius:4px;margin-top:10px;cursor:pointer;overflow:hidden}
+#line .range{position:absolute;top:0;bottom:0;background:#4cc2ff2e}#line i{position:absolute;top:0;bottom:0;width:2px}#line .plan{background:#5b6870;width:1px}#line .have{background:var(--ok);top:50%}#line .mark{background:var(--lv);width:3px}#line b{position:absolute;top:0;bottom:0;width:2px;background:#fff}
+h4{margin:16px 0 6px}.mk{display:inline-flex}.mk button:first-child{border-radius:6px 0 0 6px}.mk button:last-child{border-radius:0 6px 6px 0;border-left:0}
+#sec-edit{padding:0}#sec-edit:not([hidden]){display:flex}
+#stage{flex:1;min-width:0;position:relative;overflow:hidden;background:#000}
+#cv{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+#side{width:300px;flex:none;overflow:auto;padding:12px;border-left:1px solid var(--line)}
+#side h3{font-size:13px;margin:14px 0 6px;color:var(--dim);font-weight:600}
+.box{display:flex;gap:6px;align-items:center;width:100%;margin-bottom:3px;padding:3px 8px;text-align:left}
+.bk{flex:none;padding:3px 8px}.dot{width:10px;height:10px;border-radius:2px;flex:none}
+kbd{background:#262d32;border:1px solid var(--line);border-radius:4px;padding:0 5px;font:12px ui-monospace,monospace}
+table{border-collapse:collapse}td,th{border:1px solid var(--line);padding:5px 12px;text-align:right}th:first-child,td:first-child{text-align:left}
+#light{position:fixed;inset:0;background:#000d;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;z-index:8}
+#light .im{position:relative;max-width:100%}#light img{display:block;max-width:100%;max-height:82vh}#light svg{position:absolute;inset:0;width:100%;height:100%}
+#maps{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 16px;margin-top:8px}#maps label{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#toast{position:fixed;top:58px;left:50%;transform:translateX(-50%);max-width:80vw;padding:9px 16px;border-radius:8px;background:#0b5c85;overflow-wrap:anywhere;z-index:9}
+#toast.err{background:#8e2a24}#toast[hidden]{display:none}
+progress{width:150px}
+</style>
+</head>
+<body>
+<header>
+  <button class="tab" data-tab="video">1. Thêm và cắt</button><button class="tab" data-tab="pick">2. Duyệt ảnh<span></span></button>
+  <button class="tab" data-tab="model">3. Chạy model<span></span></button><button class="tab" data-tab="label">4. Duyệt nhãn<span></span></button><button class="tab" data-tab="out">5. Kết quả</button>
+  <span class="grow"></span>
+  <span id="job" class="row" hidden><span id="jobtext"></span><progress id="jobbar"></progress><button id="jobstop">Dừng</button></span>
+  <span id="disk" class="dim"></span>
+</header>
+<main>
+<section id="sec-video">
+  <div id="vlist">
+    <div id="olddata"></div>
+    <button class="main" id="vpick" style="width:100%;margin-bottom:8px">Chọn video</button>
+    <button id="ipick" style="width:100%">Thêm ảnh có sẵn</button>
+    <p class="dim" style="font-size:12px;margin:6px 0 14px">Hoặc kéo ảnh, video, cả thư mục từ máy vào cửa sổ này.</p>
+    <label class="f">Hoặc dán đường dẫn file video (dùng tại chỗ, không tốn thêm ổ)
+      <input id="vpath" placeholder="/Users/.../video.mp4"></label>
+    <div class="row" style="margin:8px 0 16px"><button id="vadd">Thêm theo đường dẫn</button>
+      <input type="file" id="vfile" accept="video/*,.mkv" hidden></div>
+    <div id="vitems"></div>
+  </div>
+  <div id="vmain"></div>
+</section>
+<section id="sec-grid" hidden>
+  <div id="modelbox"></div>
+  <div id="intro" class="row" style="margin-bottom:12px"></div>
+  <div id="bar"><div class="row" id="filters"></div>
+  <div class="row" style="margin-top:10px" id="bulk"></div></div>
+  <div id="grid"></div>
+  <div class="row" id="pager" style="margin:14px 0"></div>
+</section>
+<section id="sec-edit" hidden>
+  <div id="stage"><canvas id="cv"></canvas></div>
+  <div id="side"></div>
+</section>
+<section id="sec-out" hidden></section>
+</main>
+<div id="light" hidden></div>
+<div id="drop" hidden>Thả ảnh, video hoặc cả thư mục vào đây</div>
+<input type="file" id="ifile" accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff" multiple hidden>
+<div id="toast" role="status" hidden></div>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const CLS = {0:['Car','#4cc2ff'],1:['LargeVehicle','#ffb02e'],2:['TrafficLight','#7ee05a'],3:['TrafficSign','#ff6fa8'],'-1':['Vùng bỏ qua','#c58cff']};
+const VI = {status:{cut:'Chờ duyệt ảnh',todo:'Chưa duyệt nhãn',done:'Đã duyệt nhãn',rejected:'Đã bỏ'},
+  weather:{clear:'Quang (clear)',rain:'Mưa',fog:'Sương',snow:'Tuyết'},
+  timeofday:{daytime:'Ban ngày',night:'Ban đêm','dawn/dusk':'Chạng vạng'}, split:{train:'train',val:'val',test:'test'}};
+const LABELS=[0,1,2,3], KEYS=[...LABELS,-1];
+let S = {videos:[],frames:[]}, tab='video', curVideo=null, cutCfgs={};
+/* steps 2, 3 and 4 share the photo grid; each has its own frames and filters */
+const STAGE={pick:['cut','todo','rejected'],model:['todo'],label:['todo','done','rejected']};
+const blank=t=>({video:'',status:{pick:'cut',label:'todo'}[t]||'',weather:'',timeofday:'',split:'',box:''});
+const F={pick:blank('pick'),model:blank('model'),label:blank('label')};
+let mode='label',filt=F.label;
+const useMode=(t,f)=>{if(f)F[t]={...blank(t),...f};if(mode!==t||f){sel.clear();page=0;lastClick=null}mode=t;filt=F[t]};
+let sel=new Set(), page=0, lastClick=null;
+const PER=60;
+
+/* el(): every string from files or yt-dlp goes in as text, never as HTML */
+function el(tag, props={}, ...kids){
+  const e=document.createElement(tag);
+  for(const [k,v] of Object.entries(props)){
+    if(k.startsWith('on')) e.addEventListener(k.slice(2),v);
+    else if(k==='style') e.style.cssText=v; else if(k in e) e[k]=v; else e.setAttribute(k,v);
+  }
+  e.append(...kids.flat().filter(k=>k!=null&&k!==false)); return e;
+}
+/* replaceChildren() would print null as text */
+const fill=(e,...kids)=>e.replaceChildren(...kids.flat().filter(k=>k!=null&&k!==false));
+let toastT; function toast(m,err,action){const t=$('#toast');fill(t,m,action?el('button',{onclick:()=>{t.hidden=true;action()}},'Hoàn tác'):null);t.className=err?'err':'';t.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>t.hidden=true,err||action?9000:5000);}
+async function api(method,path,body,raw){
+  const r=await fetch(path,{method,headers:{'X-Labeler':'1'},body:raw?body:body===undefined?undefined:JSON.stringify(body)})
+    .catch(()=>{throw new Error('Không kết nối được. App còn đang mở không?')});
+  const d=await r.json(); if(d.error&&!('running' in d)) throw new Error(d.error); return d;
+}
+const act = fn => async (...a)=>{try{await fn(...a)}catch(e){toast(e.message,true)}};
+const clock = t=>{t=Math.max(0,t);const m=Math.floor(t/60);return m+':'+(t%60).toFixed(1).padStart(4,'0')};
+const parseClock = s=>{const p=String(s).trim().replace(',','.').split(':').map(Number);return p.some(isNaN)?NaN:p.reduce((a,b)=>a*60+b,0)};
+const info=x=>[VI.weather[x.weather],VI.timeofday[x.timeofday]].filter(Boolean).join(', ');
+function pick(kind,value,on,empty){
+  return el('select',{onchange:e=>on(e.target.value)},el('option',{value:'',selected:!value},empty),
+    Object.entries(VI[kind]).map(([k,v])=>el('option',{value:k,selected:k===value},v)));
+}
+async function load(){S=await api('GET','/api/state');$('#disk').textContent=`Bản ${S.version} · `+'Ổ còn '+(S.free/1e9).toFixed(1)+' GB';
+  const ids=new Set(S.frames.map(f=>f.id));sel=new Set([...sel].filter(i=>ids.has(i)));
+  const n={pick:S.frames.filter(f=>f.status==='cut').length,model:S.frames.filter(fresh).length,label:S.frames.filter(f=>f.status==='todo'&&!fresh(f)).length};
+  for(const t in n)$(`[data-tab=${t}] span`).textContent=n[t]||''}
+/* photo kept, nothing drawn on it yet */
+const fresh=f=>f.status==='todo'&&!f.prelabel&&!f.boxes.length;
+async function refresh(){await load();render();}
+async function show(t,f){if(tab==='edit'&&t!=='edit')await flush();tab=t;
+  if(t!=='edit')await load();
+  if(STAGE[t])useMode(t,f);
+  for(const s of ['video','grid','edit','out'])$('#sec-'+s).hidden=s!==(STAGE[t]?'grid':t);
+  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===(t==='edit'?'label':t)));
+  if(t!=='video'){const p=$('#player');if(p&&p.pause)p.pause();}
+  render();}
+function render(){if(tab==='video')renderVideo();else if(STAGE[tab])renderGrid();else if(tab==='out')act(renderOut)();else openEditor();}
+document.querySelectorAll('.tab').forEach(b=>b.onclick=act(()=>show(b.dataset.tab)));
+
+/* ---------- jobs ---------- */
+let polling=false,again=false;
+async function poll(){
+  if(polling){again=true;return} polling=true;
+  try{for(;;){const j=await api('GET','/api/job');$('#job').hidden=!j.running;
+    if(!j.running){if(j.error)toast(j.error,true);else{if(j.message)toast(j.message);if(j.kind==='export'&&!j.error)R.name=null}
+      if(tab==='edit')await load();else await refresh();if(again){again=false;continue}break;}
+    $('#jobtext').textContent={cut:'Đang cắt',model:'Đang đọc model',download:'Đang tải model (MB)',import:'Đang chuyển dữ liệu cũ',prelabel:'Đang chạy model',export:'Đang xuất'}[j.kind]+(j.total?` ${j.done}/${j.total}`:'');
+    if(j.total){$('#jobbar').max=j.total;$('#jobbar').value=j.done}else $('#jobbar').removeAttribute('value');
+    await new Promise(r=>setTimeout(r,500));}}
+  finally{polling=again=false}
+}
+$('#jobstop').onclick=act(()=>api('POST','/api/cancel',{}));
+
+/* ---------- video tab ---------- */
+$('#vadd').onclick=act(async()=>{const r=await api('POST','/api/videos',{path:$('#vpath').value});$('#vpath').value='';curVideo=r.id;await refresh()});
+$('#vpath').onkeydown=e=>{if(e.key==='Enter')$('#vadd').click()};
+/* the app window can hand over real paths (nothing is copied); a plain browser can only upload a copy */
+const native=()=>window.pywebview&&window.pywebview.api&&window.pywebview.api.pick;
+$('#vpick').onclick=act(async()=>{if(!native())return $('#vfile').click();
+  let bad='';for(const path of await window.pywebview.api.pick('video')||[]){try{curVideo=(await api('POST','/api/videos',{path})).id}catch(e){bad=e.message}}
+  await refresh();if(bad)throw new Error(bad)});
+$('#vfile').onchange=act(async e=>{const f=e.target.files[0];if(!f)return;toast('Đang sao chép '+f.name);e.target.value='';
+  const r=await api('PUT','/api/upload?name='+encodeURIComponent(f.name),f,true);curVideo=r.id;await refresh();toast('Đã thêm '+f.name)});
+const getT=()=>{const p=$('#player');return p.hidden?parseFloat($('#slider').value):p.currentTime};
+function setT(t){const p=$('#player');if(p.hidden){$('#slider').value=t;stillAt()}else p.currentTime=t;}
+let stillT;function stillAt(){const t=$('#slider').value;$('#slidert').textContent=clock(+t);cursor();clearTimeout(stillT);
+  stillT=setTimeout(()=>$('#still').src=`/still/${encodeURIComponent(curVideo)}?t=${t}`,150)}
+let shownVideo=null;
+function renderVideo(){
+  fill($('#olddata'),S.old_data?el('div',{className:'card'},'Máy này có dữ liệu của bản cũ (thư mục weather-labels). ',el('button',{style:'margin-top:8px',onclick:act(async()=>{await api('POST','/api/import-old',{});poll()})},'Chuyển vào app')):null);
+  fill($('#vitems'),...S.videos.map(v=>el('button',{className:'vitem'+(v.id===curVideo?' on':''),onclick:()=>{curVideo=v.id;renderVideo()}},
+    el('div',{},v.title||v.id),el('div',{className:'dim'},`${v.kind==='images'?'Ảnh có sẵn':clock(v.duration)} · ${v.n} ảnh, ${v.done} đã duyệt nhãn${v.split?' · '+v.split:''}`))));
+  const v=S.videos.find(x=>x.id===curVideo);
+  if(!v){shownVideo=null;fill($('#vmain'),el('p',{className:'dim'},S.videos.length?'Chọn một video ở bên trái.':'Bấm "Chọn video" để bắt đầu. Nếu tải bằng yt-dlp có --write-info-json, app tự điền tên, kênh, link và giấy phép.'));return}
+  if(v.kind==='images'){shownVideo=null;const wait=S.frames.filter(f=>f.video_id===v.id&&f.status==='cut').length;
+    fill($('#vmain'),el('div',{className:'card'},el('strong',{},'Ảnh có sẵn'),el('p',{className:'dim'},'Ảnh được chép vào app, file gốc trên máy giữ nguyên. Kéo thêm ảnh vào cửa sổ lúc đang ở đây thì ảnh vào chung nguồn này.'),
+      el('div',{className:'row'},el('button',{onclick:act(pickImages)},'Thêm ảnh vào nguồn này'),wait?el('button',{className:'main',onclick:act(()=>show('pick',{video:v.id}))},`Sang bước 2: duyệt ${wait} ảnh`):null)),el('div',{className:'card',id:'meta'}));
+    renderMeta(v);return}
+  if(shownVideo===v.id&&$('#player')){renderCut();renderMeta(v);return}
+  shownVideo=v.id;
+  const video=el('video',{id:'player',controls:true,muted:true,preload:'metadata',src:'/video/'+encodeURIComponent(v.id),
+    onerror:()=>{video.hidden=true;$('#fallback').hidden=false;stillAt()},
+    ontimeupdate:cursor,onloadedmetadata:()=>{if(!video.videoWidth)video.dispatchEvent(new Event('error'))}});
+  const step=d=>el('button',{onclick:()=>setT(Math.min(v.duration||1e9,Math.max(0,getT()+d)))},(d>0?'+':'−')+Math.abs(d)+'s');
+  fill($('#vmain'),
+    v.exists?null:el('p',{style:'color:var(--bad)'},'Không thấy file video gốc. Ảnh đã cắt vẫn dùng được, nhưng không cắt thêm được.'),
+    el('div',{hidden:!v.exists},video,
+      el('div',{id:'fallback',hidden:true},el('img',{id:'still',alt:'Khung hình tại vị trí đang chọn'}),
+        el('div',{className:'row'},el('input',{type:'range',id:'slider',min:0,max:v.duration||0,step:.1,value:0,style:'flex:1',oninput:stillAt,'aria-label':'Vị trí trong video'}),el('span',{id:'slidert'},'0:00.0')),
+        el('p',{className:'dim'},'Trình duyệt không phát được định dạng này, nên hãy kéo thanh trên để xem từng khung. Cắt ảnh vẫn bình thường.')),
+      el('div',{className:'row',style:'margin:10px 0'},step(-10),step(-1),step(1),step(10),
+        el('button',{onclick:act(addMark)},'Đánh dấu chỗ cắt ',el('kbd',{},'M'))),
+      el('div',{className:'card',id:'cutbox'})),
+    el('div',{className:'card',id:'meta'}));
+  renderCut();renderMeta(v);
+}
+/* the list changes at once and saves run in order, so two quick marks never overwrite each other */
+let marking=Promise.resolve();
+function setMarks(v,marks){v.marks=marks.sort((a,b)=>a.ms-b.ms);if(tab==='video'&&curVideo===v.id)renderCut();
+  return marking=marking.catch(()=>{}).then(()=>api('POST','/api/marks/'+encodeURIComponent(v.id),{marks}))}
+/* what the next cut or mark gets; kept per video. to=null: until the end */
+const cfg=v=>cutCfgs[v.id]??={every:4,from:0,to:null,weather:'',timeofday:''};
+const video=()=>S.videos.find(x=>x.id===curVideo);
+async function addMark(){const v=video(),{weather,timeofday}=cfg(v),ms=Math.round(getT()*1000);await setMarks(v,[...v.marks.filter(m=>m.ms!==ms),{ms,weather,timeofday}])}
+function cursor(){const b=$('#line b'),v=video();if(b&&v&&v.duration)b.style.left=100*getT()/v.duration+'%'}
+function renderCut(){
+  const box=$('#cutbox'),v=video();if(!box||!v)return;
+  const wait=S.frames.filter(f=>f.video_id===v.id&&f.status==='cut').length;
+  const c=cfg(v),end=c.to??v.duration,plan=c.every>=.1?Math.max(0,Math.ceil((end-c.from)/c.every-1e-6)):0,whole=!c.from&&c.to===null;
+  const bound=(k,x)=>{x=Math.round(x*10)/10;if(isNaN(x)||x<0)toast('Ghi thời gian dạng phút:giây, ví dụ 2:30',true);else c[k]=k==='to'&&x>=v.duration?null:x;renderCut()};
+  const edge=(k,l,t)=>el('span',{className:'row',style:'gap:4px'},l,el('input',{id:'cut'+k,value:clock(t),style:'width:84px','aria-label':'Khoảng cắt '+l.toLowerCase(),onchange:e=>bound(k,parseClock(e.target.value))}),
+    el('button',{title:'Lấy vị trí video đang dừng',onclick:()=>bound(k,getT())},'Lấy chỗ đang xem'));
+  const at=(ms,cls)=>el('i',{className:cls,style:`left:${v.duration?ms/10/v.duration:0}%`});
+  const cut=body=>act(async()=>{await api('POST','/api/cut',{video:v.id,...body});poll()});
+  fill(box,el('strong',{},'Cắt ảnh'),
+    el('div',{id:'line',title:'Bấm để tua tới',onclick:e=>{const r=$('#line').getBoundingClientRect();setT(v.duration*(e.clientX-r.left)/r.width)}},
+      plan&&!whole?el('span',{className:'range',style:`left:${100*c.from/v.duration}%;width:${100*(end-c.from)/v.duration}%`}):null,
+      plan&&plan<=2000?Array.from({length:plan},(_,i)=>at((c.from+i*c.every)*1000,'plan')):null,S.frames.filter(f=>f.video_id===v.id).map(f=>at(f.t*1000,'have')),v.marks.map(m=>at(m.ms,'mark')),el('b')),
+    el('div',{className:'row dim',style:'font-size:12px;margin-top:4px'},el('span',{className:'dot',style:'background:#5b6870'}),'chỗ sẽ cắt tự động',el('span',{className:'dot',style:'background:var(--lv)'}),'chỗ bạn đánh dấu',el('span',{className:'dot',style:'background:var(--ok)'}),'đã cắt'),
+    el('div',{className:'row',style:'margin-top:10px;align-items:end'},
+      el('label',{className:'f'},'Thời tiết',pick('weather',c.weather,x=>{c.weather=x;renderCut()},'Chưa ghi')),
+      el('label',{className:'f'},'Thời điểm',pick('timeofday',c.timeofday,x=>{c.timeofday=x;renderCut()},'Chưa ghi')),el('span',{className:'dim'},'Dùng cho khoảng sắp cắt và cho lần đánh dấu tiếp theo.')),
+    el('h4',{},'Tự động'),
+    el('div',{className:'row',style:'margin-bottom:8px'},edge('from','Từ',c.from),edge('to','Đến',end),el('button',{disabled:whole,onclick:()=>{c.from=0;c.to=null;renderCut()}},'Cả video')),
+    end<=c.from?el('div',{style:'color:var(--lv);margin-bottom:8px'},'Điểm "Đến" phải nằm sau điểm "Từ".'):null,
+    el('div',{className:'row'},'Cứ',el('input',{type:'number',id:'every',min:.1,step:.5,value:c.every,'aria-label':'Số giây giữa hai ảnh',onchange:e=>{c.every=+e.target.value;renderCut()}}),'giây cắt một ảnh',
+      el('button',{className:'main',id:'autocut',disabled:!plan,onclick:cut({every:c.every,start:c.from,end:c.to,tags:{weather:c.weather,timeofday:c.timeofday}})},`Cắt tự động ${plan} ảnh`),el('span',{className:'dim'},'Ghi: '+(info(c)||'chưa có thông tin'))),
+    el('h4',{},'Tự đánh dấu'),
+    v.marks.length?el('div',{className:'row'},v.marks.map(m=>el('span',{className:'mk'},el('button',{onclick:()=>setT(m.ms/1000),title:'Tua tới đây'},clock(m.ms/1000),el('span',{className:'dim'},' '+(info(m)||'chưa ghi'))),
+      el('button',{'aria-label':'Xoá dấu '+clock(m.ms/1000),onclick:act(()=>setMarks(v,v.marks.filter(x=>x!==m)))},'×')))):el('div',{className:'dim'},'Xem video, tới chỗ muốn lấy ảnh thì bấm "Đánh dấu chỗ cắt" hoặc phím M.'),
+    v.marks.length?el('div',{className:'row',style:'margin-top:8px'},el('button',{className:'main',id:'markcut',onclick:cut({})},`Cắt ${v.marks.length} chỗ đã đánh dấu`),el('button',{onclick:act(()=>setMarks(v,[]))},'Xoá hết dấu')):null,
+    wait?el('div',{className:'row',style:'margin-top:16px'},el('button',{className:'main',id:'topick',onclick:act(()=>show('pick',{video:v.id}))},`Sang bước 2: duyệt ${wait} ảnh vừa cắt`)):null);
+  cursor();
+}
+function renderMeta(v){
+  const save=k=>act(async e=>{await api('POST','/api/videos/'+encodeURIComponent(v.id),{[k]:e.target.value});await load();renderVideo()});
+  const inp=(k,l)=>el('label',{className:'f',style:'flex:1 1 220px'},l,el('input',{value:v[k],onchange:save(k)}));
+  const del=(keep,msg)=>act(async()=>{if(!confirm(msg))return;const pl=$('#player');if(pl){pl.removeAttribute('src');pl.load()}await api('DELETE','/api/videos/'+encodeURIComponent(v.id),{keep_frames:keep});shownVideo=null;if(!keep)curVideo=null;await refresh()});
+  fill($('#meta'),el('strong',{},'Thông tin nguồn'),
+    el('div',{className:'row',style:'margin-top:8px;align-items:end'},inp('title','Tên'),inp('channel','Kênh hoặc người quay'),inp('url','Link'),inp('license','Giấy phép'),inp('notes','Ghi chú'),
+      el('label',{className:'f'},'Tập',el('select',{onchange:save('split')},el('option',{value:'',selected:!v.split},'Chưa chọn'),Object.keys(VI.split).map(s=>el('option',{value:s,selected:v.split===s},s))))),
+    el('p',{className:'dim'},v.channel?'Mọi video cùng kênh luôn chung một tập, để ảnh test không lẫn cảnh của train.':'Hãy ghi tên kênh. App dùng tên này để giữ các video cùng kênh trong một tập.'),
+    el('div',{className:'row'},
+      el('button',{disabled:!v.n,onclick:act(()=>show(S.frames.some(f=>f.video_id===v.id&&f.status==='cut')?'pick':'label',{video:v.id,status:''}))},`Xem ${v.n} ảnh`),
+      v.in_workspace&&v.exists?el('button',{onclick:del(true,'Xoá file video gốc để lấy lại chỗ trống? Ảnh và nhãn vẫn giữ.')},`Xoá file gốc, giữ ảnh (${(v.bytes/1e6).toFixed(0)} MB)`):null,
+      el('button',{onclick:del(false,`Xoá hẳn nguồn này cùng ${v.n} ảnh và nhãn? Không lấy lại được ảnh.`+(v.kind==='images'?' File ảnh gốc trên máy vẫn còn.':v.in_workspace?'':' File video gốc nằm ngoài thư mục làm việc nên vẫn được giữ.'))},v.kind==='images'?'Xoá nguồn ảnh này':'Xoá video và ảnh')));
+}
+
+/* ---------- photos from disk: button, or drop files / folders anywhere ---------- */
+const IMG=/\.(jpe?g|png|webp|bmp|tiff?)$/i,VID=/\.(mp4|webm|mkv|mov|m4v|avi)$/i;
+async function pickImages(){if(native())return addFiles((await window.pywebview.api.pick('image')||[]).map(path=>({path,name:path.split(/[\\/]/).pop()})));$('#ifile').click()}
+$('#ipick').onclick=act(pickImages);
+$('#ifile').onchange=act(async e=>{const l=[...e.target.files].map(file=>({file,name:file.name}));e.target.value='';await addFiles(l)});
+let adding=false;
+async function addFiles(all){
+  if(!all.length)return;if(adding)throw new Error('Đang thêm ảnh, đợi xong rồi thêm tiếp');
+  const imgs=all.filter(x=>IMG.test(x.name)),vids=all.filter(x=>x.file&&VID.test(x.name)),bad=all.filter(x=>!IMG.test(x.name)&&!VID.test(x.name)&&!x.name.startsWith('.')&&!/\.(txt|json|xml|ini|db)$/i.test(x.name)).map(x=>x.name);
+  if(!imgs.length&&!vids.length)throw new Error('Không có ảnh hay video nào đọc được. App nhận JPG, PNG, WebP, BMP, TIFF; ảnh HEIC của iPhone cần đổi sang JPG trước.');
+  adding=true;let src=tab==='video'&&(video()||{}).kind==='images'?curVideo:'',n=0,dup=0,done=0,vid=null;
+  const one=async x=>{try{const r=x.path?await api('POST','/api/images',{path:x.path,source:src}):await api('PUT',`/api/upload-image?name=${encodeURIComponent(x.name)}&source=${encodeURIComponent(src)}`,x.file,true);src=r.id||src;r.added?n++:dup++}catch(e){bad.push(x.name)}
+    if(++done%5===0||done===1)toast(`Đang thêm ảnh ${done}/${imgs.length}`)};
+  try{
+    /* one at a time until the source exists, then a few together */
+    let i=0;while(i<imgs.length&&!src)await one(imgs[i++]);
+    await Promise.all([0,1,2].map(async()=>{while(i<imgs.length)await one(imgs[i++])}));
+    for(const x of vids){toast('Đang sao chép '+x.name);try{vid=(await api('PUT','/api/upload?name='+encodeURIComponent(x.name),x.file,true)).id}catch(e){bad.push(x.name+': '+e.message)}}
+  }finally{adding=false}
+  if(n)await show('pick',{video:src});else if(vid){curVideo=vid;await show('video')}
+  toast([n?`Đã thêm ${n} ảnh`:'',vid?'Đã thêm video':'',dup?`${dup} ảnh đã có sẵn trong app`:'',bad.length?`${bad.length} file không thêm được: ${bad.slice(0,3).join(', ')}${bad.length>3?'…':''}`:''].filter(Boolean).join(', ')||'Không có gì mới',bad.length>0);
+}
+async function walk(entry){
+  if(entry.isFile)return new Promise(r=>entry.file(file=>r([{file,name:file.name}]),()=>r([])));
+  const rd=entry.createReader(),out=[];for(;;){const l=await new Promise((r,x)=>rd.readEntries(r,x)).catch(()=>[]);if(!l.length)break;for(const e of l)out.push(...await walk(e))}
+  return out.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+}
+const hasFiles=e=>e.dataTransfer&&[...e.dataTransfer.types].includes('Files');
+addEventListener('dragover',e=>{if(!hasFiles(e))return;e.preventDefault();e.dataTransfer.dropEffect='copy';$('#drop').hidden=false});
+addEventListener('dragleave',e=>{if(!e.relatedTarget)$('#drop').hidden=true});
+addEventListener('drop',e=>{if(!hasFiles(e))return;e.preventDefault();$('#drop').hidden=true;
+  const files=[...e.dataTransfer.files],entries=[...e.dataTransfer.items].map(i=>i.webkitGetAsEntry&&i.webkitGetAsEntry());   // both are gone after the first await
+  act(async()=>{const l=[];if(entries.length&&entries.every(Boolean))for(const x of entries)l.push(...await walk(x));else l.push(...files.map(file=>({file,name:file.name})));await addFiles(l)})()});
+
+/* ---------- grid ---------- */
+/* a person worked on it before traffic lights and signs were labels */
+const outdated=f=>f.nclasses<S.nclasses&&(f.touched||f.status==='done')&&f.status!=='rejected';
+function filtered(status=filt.status){return S.frames.filter(f=>STAGE[mode].includes(f.status)&&(!filt.video||f.video_id===filt.video)&&(!status||f.status===status)
+  &&['weather','timeofday','split'].every(k=>!filt[k]||(filt[k]==='-'?!f[k]:f[k]===filt[k]))
+  &&(!filt.box||{has:f.boxes.length>0,none:!f.boxes.length,run:!!f.prelabel,unrun:!f.prelabel,diff:f.boxes.some(b=>b.difficult),ign:f.boxes.some(b=>b.cls===-1),...Object.fromEntries(LABELS.map(c=>['c'+c,f.boxes.some(b=>b.cls===c)])),old:outdated(f),low:f.boxes.some(b=>b.src==='model'&&b.score<.4)}[filt.box]));}
+function overlay(W,H,boxes){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  for(const b of boxes){const r=document.createElementNS(svg.namespaceURI,'rect');
+    for(const [k,v] of Object.entries({x:b.x1,y:b.y1,width:b.x2-b.x1,height:b.y2-b.y1,fill:'none',stroke:CLS[b.cls][1],'stroke-width':2,'vector-effect':'non-scaling-stroke',...(b.difficult||b.cls<0?{'stroke-dasharray':'6 4'}:{})}))r.setAttribute(k,v);svg.append(r)}
+  return svg}
+/* unchanged photos keep their element, so the grid does not blink or jump */
+let cards=new Map(),ids=[];
+function card(f){const key=JSON.stringify([mode,f,sel.has(f.id),S.nclasses]),old=cards.get(f.id);return old&&old.key===key?old:{key,node:thumb(f)}}
+/* every status change made in the grid can be taken back from the message */
+async function setStatus(list,status,label){
+  const was={};for(const i of list){const s=frame(i).status;if(s!==status)(was[s]??=[]).push(i)}
+  const n=Object.values(was).flat().length;if(!n)return;$('#toast').hidden=true;
+  await api('POST','/api/frames',{ids:Object.values(was).flat(),set:{status}});for(const i of list)sel.delete(i);await refresh();
+  toast(`${label} ${n} ảnh`,false,act(async()=>{for(const [s,l] of Object.entries(was))await api('POST','/api/frames',{ids:l,set:{status:s}});await refresh();toast(`Đã hoàn tác ${n} ảnh`)}));
+}
+function thumb(f){
+  const svg=overlay(f.width,f.height,f.boxes);
+  const toggle=e=>{e.stopPropagation();const on=e.target.checked;
+    if(e.shiftKey&&lastClick&&ids.includes(lastClick)){const [a,b]=[ids.indexOf(lastClick),ids.indexOf(f.id)].sort((x,y)=>x-y);ids.slice(a,b+1).forEach(i=>on?sel.add(i):sel.delete(i))}
+    else on?sel.add(f.id):sel.delete(f.id);lastClick=f.id;renderGrid()};
+  return el('div',{className:'th'+(sel.has(f.id)?' sel':'')+(f.status==='rejected'?' rej':''),onclick:act(()=>mode==='pick'?pickView(ids,ids.indexOf(f.id)):mode==='label'?edit(f.id):(sel.has(f.id)?sel.delete(f.id):sel.add(f.id),lastClick=f.id,renderGrid()))},
+    el('input',{type:'checkbox',checked:sel.has(f.id),onclick:toggle,'aria-label':'Chọn ảnh '+f.id}),
+    el('div',{className:'im'},el('img',{loading:'lazy',src:'/thumb/'+f.id,alt:f.name||f.id,style:`aspect-ratio:${f.width}/${f.height}`}),svg),
+    el('div',{className:'cap'},el('span',{className:'st-'+f.status},mode==='model'?(!runnable(f)?'Đã sửa tay':f.prelabel?'Đã chạy model':'Chưa chạy'):mode==='pick'&&f.status==='todo'?'Đã giữ':VI.status[f.status]),
+      el('span',{className:'dim'},info(f)||'chưa ghi thời tiết'),mode==='pick'?null:el('span',{},f.boxes.length+' box')),
+    mode==='pick'?el('div',{className:'quick',onclick:e=>e.stopPropagation()},f.status!=='todo'?el('button',{className:'keep',onclick:act(()=>setStatus([f.id],'todo','Đã giữ'))},'Giữ'):null,
+      f.status!=='rejected'?el('button',{className:'drop',onclick:act(()=>setStatus([f.id],'rejected','Đã bỏ'))},'Bỏ'):null,f.status!=='cut'?el('button',{onclick:act(()=>setStatus([f.id],'cut','Đưa về chờ duyệt'))},'Để sau'):null):null);
+}
+/* a model never replaces boxes a person worked on; same rule as Workspace.merge */
+const runnable=f=>f.status==='todo'&&(!f.touched||!f.boxes.length&&!f.prelabel||f.nclasses<S.nclasses&&!f.boxes.some(b=>b.cls>=f.nclasses));
+function intro(L){
+  const n=t=>S.frames.filter(t).length,cut=n(f=>f.status==='cut'),kept=n(fresh),ran=n(f=>f.status==='todo'&&f.prelabel);
+  const next=(t,l)=>el('button',{className:'main next',onclick:act(()=>show(t))},l);
+  if(mode==='pick')return cut?[el('span',{className:'dim'},`Còn ${cut} ảnh chờ duyệt. Giữ ảnh dùng được, bỏ ảnh mờ, trùng hoặc không có đường. Ảnh đã giữ mới đưa qua model.`)]
+    :kept?[`Đã duyệt hết ảnh, ${kept} ảnh đang chờ gán nhãn.`,next('model','Sang bước 3: chạy model')]:[];
+  if(mode==='model')return !L.length&&!n(f=>f.status==='todo')?[cut?`Chưa có ảnh nào được giữ. Còn ${cut} ảnh chờ duyệt ở bước 2.`:'Chưa có ảnh để chạy model.',cut?next('pick','Sang bước 2: duyệt ảnh'):null]
+    :[el('span',{className:'dim'},'Bấm vào ảnh để chọn. Không chọn ảnh nào thì chạy các ảnh đang hiện mà model này chưa chạy.'),ran?next('label',`Sang bước 4: duyệt nhãn ${ran} ảnh đã chạy`):null];
+  return [kept?el('span',{style:'color:var(--lv)'},`${kept} ảnh đã giữ chưa chạy model. Bạn vẫn vẽ tay được, hoặc chạy model trước.`):null,kept?el('button',{onclick:act(()=>show('model'))},'Về bước 3'):null];
+}
+function renderGrid(){
+  const L=filtered();ids=L.map(f=>f.id);page=Math.min(page,Math.max(0,Math.ceil(L.length/PER)-1));
+  if(mode==='model')renderModels();else fill($('#modelbox'));
+  fill($('#intro'),...intro(L));$('#intro').hidden=!$('#intro').childNodes.length;
+  const set=k=>v=>{filt[k]=v;page=0;sel.clear();renderGrid()};
+  const fsel=(k,all)=>{const s=pick(k,filt[k],set(k),all);s.append(el('option',{value:'-',selected:filt[k]==='-'},'Chưa ghi'));return s};
+  fill($('#filters'),
+    mode==='model'?null:el('span',{className:'seg'},[...STAGE[mode],''].map(k=>el('button',{className:'st'+(k===filt.status?' on':''),onclick:()=>set('status')(k)},`${!k?'Tất cả':mode==='pick'&&k==='todo'?'Đã giữ':VI.status[k]} ${filtered(k).length}`))),
+    el('select',{onchange:e=>set('video')(e.target.value)},el('option',{value:''},'Mọi nguồn'),S.videos.map(v=>el('option',{value:v.id,selected:v.id===filt.video},v.title.slice(0,50)))),
+    fsel('weather','Mọi thời tiết'),fsel('timeofday','Mọi thời điểm'),fsel('split','Mọi tập'),
+    mode==='pick'?null:el('select',{onchange:e=>set('box')(e.target.value)},[['','Mọi loại box'],['unrun','Chưa chạy model'],['run','Đã chạy model'],['has','Có box'],['none','Chưa có box'],['diff','Có box khó'],...LABELS.map(c=>['c'+c,'Có '+CLS[c][0]]),['ign','Có vùng bỏ qua'],['old','Chưa soát đèn, biển báo'],['low','Model chưa chắc']].map(([k,v])=>el('option',{value:k,selected:k===filt.box},v))),
+    el('span',{className:'dim'},L.length+' ảnh'),
+    el('span',{className:'grow'}),el('label',{className:'dim row',style:'gap:6px'},'Cỡ ảnh',el('input',{type:'range',min:140,max:460,step:20,value:thSize,style:'width:90px;padding:0',oninput:e=>{thSize=localStorage.thSize=+e.target.value;$('#grid').style.setProperty('--th',thSize+'px')}})),
+    mode==='pick'?el('button',{onclick:act(pickImages)},'Thêm ảnh'):null);
+  const bulk=(d,label)=>act(async()=>{const n=sel.size;await api('POST','/api/frames',{ids:[...sel],set:d});await refresh();toast(`${label}: ${n} ảnh`)});
+  const st=(s,l)=>act(()=>setStatus([...sel],s,l));
+  const bsel=(k,l)=>pick(k,'',v=>v&&bulk({[k]:v},l+' '+VI[k][v].toLowerCase())(),l);
+  const rej=S.frames.filter(f=>f.status==='rejected').length;
+  fill($('#bulk'),
+    mode==='label'?el('button',{className:'main',disabled:!L.length,onclick:act(()=>edit((L.find(f=>f.status==='todo')||L[0]).id))},'Duyệt lần lượt'):null,
+    mode==='pick'?el('button',{className:'main',id:'pickall',disabled:!L.length,onclick:()=>pickView(ids,Math.max(0,L.findIndex(f=>f.status==='cut')))},'Xem và duyệt từng ảnh'):null,
+    el('button',{onclick:()=>{ids.forEach(i=>sel.add(i));renderGrid()}},`Chọn cả ${L.length}`),
+    ...(sel.size?[el('button',{onclick:()=>{sel.clear();renderGrid()}},'Bỏ chọn'),el('strong',{},`${sel.size} đang chọn:`),
+      bsel('weather','Ghi thời tiết'),bsel('timeofday','Ghi thời điểm'),
+      mode==='pick'?el('button',{className:'main',id:'keepsel',onclick:st('todo','Đã giữ')},'Giữ'):null,
+      el('button',{onclick:st('rejected','Đã bỏ')},'Bỏ ảnh'),
+      mode==='pick'?el('button',{onclick:st('cut','Đưa về chờ duyệt')},'Đưa về chờ duyệt'):mode==='label'?el('button',{onclick:st('todo','Chuyển về chưa duyệt nhãn')},'Đưa về chưa duyệt'):null]
+      :mode==='pick'&&L.some(f=>f.status==='cut')?[el('button',{id:'keepall',onclick:act(()=>setStatus(L.filter(f=>f.status==='cut').map(f=>f.id),'todo','Đã giữ'))},`Giữ cả ${L.filter(f=>f.status==='cut').length} ảnh`)]:[]),
+    el('span',{className:'grow'}),
+    ...(mode==='model'?prelabelBar(L):[]),
+    rej&&mode!=='model'?el('button',{onclick:act(async()=>{if(!confirm(`Xoá hẳn ${rej} ảnh đã bỏ khỏi ổ đĩa?`))return;await api('POST','/api/purge',{});await refresh()})},`Xoá hẳn ${rej} ảnh đã bỏ`):null);
+  cards=new Map(L.slice(page*PER,page*PER+PER).map(f=>[f.id,card(f)]));$('#grid').style.setProperty('--th',thSize+'px');
+  fill($('#grid'),...[...cards.values()].map(c=>c.node));
+  if(!L.length)$('#grid').append(el('p',{className:'dim'},S.frames.length?'Không có ảnh nào khớp bộ lọc.':'Chưa có ảnh. Hãy cắt ở bước 1.'));
+  const P=Math.ceil(L.length/PER);
+  fill($('#pager'),...(P>1?[el('button',{disabled:!page,onclick:()=>{page--;renderGrid();$('#sec-grid').scrollTop=0}},'Trang trước'),`${page+1}/${P}`,
+    el('button',{disabled:page>=P-1,onclick:()=>{page++;renderGrid();$('#sec-grid').scrollTop=0}},'Trang sau')]:[]));
+}
+let thSize=+localStorage.thSize||230,run={model:localStorage.model||'',conf:.25,imgsz:960};
+const modelName=()=>S.models.some(m=>m.name===run.model)?run.model:(S.models[0]||{}).name;
+function prelabelBar(L){
+  if(!S.models.length)return [el('span',{style:'color:var(--lv)'},'Thêm model ở trên trước khi chạy.')];
+  const ran=f=>f.prelabel.split(' + ').includes(modelName()),can=L.filter(runnable),ids=(sel.size?can.filter(f=>sel.has(f.id)):can.filter(f=>!ran(f))).map(f=>f.id);
+  const why=ids.length||!L.length?null:sel.size?'Các ảnh đang chọn đã sửa tay nên model không chạy lại.':can.length?'Ảnh đang hiện đều đã chạy model này. Muốn chạy lại thì chọn ảnh.':'Ảnh đang hiện đã sửa tay nên model không chạy lại.';
+  return [why?el('span',{className:'dim'},why):null,el('select',{'aria-label':'Model',onchange:e=>{run.model=localStorage.model=e.target.value;renderGrid()}},S.models.map(m=>el('option',{value:m.name,selected:m.name===modelName()},m.name))),
+    el('button',{id:'prelabel',className:'main',disabled:!ids.length,title:'Box người đã sửa và ảnh đã duyệt không bị thay đổi. Chạy lần lượt hai model thì mỗi model chỉ thay các lớp nó biết.',onclick:act(async()=>{await api('POST','/api/prelabel',{model:modelName(),conf:run.conf,imgsz:run.imgsz,ids});poll()})},`Chạy model trên ${ids.length} ảnh`)];
+}
+
+addEventListener('keydown',e=>{if(!STAGE[tab]||PV||/INPUT|SELECT/.test(e.target.tagName)&&e.target.type!=='checkbox')return;
+  if((e.ctrlKey||e.metaKey)&&e.code==='KeyA'){e.preventDefault();ids.forEach(i=>sel.add(i));renderGrid()}else if(e.key==='Escape'&&sel.size){sel.clear();renderGrid()}});
+
+/* ---------- step 2: keep or drop one photo at a time ---------- */
+let PV=null,picking=Promise.resolve();
+function pickView(ids,i){PV={ids,i};drawPick()}
+function drawPick(){
+  const {ids,i}=PV,f=frame(ids[i]),b=$('#light');if(!f)return closePick();b.hidden=false;const nx=ids[i+1];if(nx)new Image().src='/image/'+nx;
+  fill(b,el('div',{className:'im'},el('img',{src:'/image/'+f.id,alt:f.id})),
+    el('div',{className:'row'},el('button',{disabled:!i,'aria-label':'Ảnh trước',onclick:()=>turnPick(-1)},'←'),`${i+1}/${ids.length} · ${f.name||clock(f.t)} · ${info(f)||'chưa ghi thời tiết'}`,el('span',{className:'st-'+(f.status==='todo'?'done':f.status)},f.status==='todo'?'Đã giữ':VI.status[f.status]),
+      el('button',{disabled:i>=ids.length-1,'aria-label':'Ảnh sau',onclick:()=>turnPick(1)},'→'),
+      el('button',{className:'main',onclick:()=>decide('todo')},'Giữ ',el('kbd',{},'Enter')),el('button',{onclick:()=>decide('rejected')},'Bỏ ',el('kbd',{},'X')),el('button',{onclick:act(closePick)},'Đóng')));
+}
+function turnPick(d){if(PV.ids[PV.i+d]){PV.i+=d;drawPick()}}
+const decide=act(async status=>{
+  const f=frame(PV.ids[PV.i]);f.status=status;
+  const p=picking=picking.catch(()=>{}).then(()=>api('POST','/api/frames',{ids:[f.id],set:{status}}));
+  if(PV.i<PV.ids.length-1){turnPick(1);await p}else{await p;await closePick();toast('Đã duyệt hết ảnh trong danh sách')}
+});
+async function closePick(){PV=null;$('#light').hidden=true;await picking.catch(()=>{});await refresh()}
+addEventListener('keydown',e=>{if(!PV||e.ctrlKey||e.metaKey||e.altKey)return;const m={ArrowLeft:()=>turnPick(-1),ArrowRight:()=>turnPick(1),Enter:()=>decide('todo'),NumpadEnter:()=>decide('todo'),KeyX:()=>decide('rejected'),Escape:act(closePick)}[e.code];
+  if(!m)return;e.preventDefault();if(!e.repeat||e.code.startsWith('Arrow'))m()});
+
+/* ---------- models ---------- */
+let mdOpen=null;
+function renderModels(){
+  const file=el('input',{type:'file',accept:'.pt',hidden:true,onchange:act(async e=>{const f=e.target.files[0];if(!f)return;toast('Đang sao chép '+f.name);await api('PUT','/api/upload-model?name='+encodeURIComponent(f.name),f,true);poll()})});
+  const have=new Set(S.models.map(m=>m.name));
+  fill($('#modelbox'),el('details',{id:'mdl',style:'margin-bottom:12px',open:mdOpen??(!S.models.length||S.models.some(m=>!Object.keys(m.mapping).length))},el('summary',{style:'margin-bottom:8px;cursor:pointer',onclick:()=>{mdOpen=!$('#mdl').open}},S.models.length?`Thêm hoặc chỉnh model (đang có ${S.models.length})`:'Thêm model'),
+    el('div',{className:'card'},el('strong',{},'Thêm model để tự vẽ box'),
+      el('p',{className:'dim'},'Nhận file .pt của Ultralytics YOLO, ví dụ teacher của nhóm. Để vẽ cả đèn và biển báo, dùng teacher v4 của nhóm (10 lớp BDD100K); teacher v6 chỉ biết xe, YOLO mẫu chỉ biết đèn và biển Stop. App chép model vào thư mục dữ liệu. File .pt có thể chứa mã chạy được, nên chỉ thêm file từ người bạn tin.'),
+      el('div',{className:'row'},el('button',{className:'main',id:'madd',onclick:act(async()=>{if(!native())return file.click();const p=(await window.pywebview.api.pick('model')||[])[0];if(p){await api('POST','/api/models',{path:p});poll()}})},'Chọn file model'),file,
+        ...Object.entries(S.samples).filter(([n])=>!have.has(n)).map(([n,d])=>el('button',{onclick:act(async()=>{await api('POST','/api/models',{sample:n});poll()})},`Tải ${n} (${d})`)),
+        el('button',{onclick:act(()=>api('POST','/api/open',{what:'models'}))},'Mở thư mục model'))),
+    S.models.length?el('div',{className:'card row'},el('strong',{},'Khi vẽ box sẵn'),
+      'Chỉ giữ box có điểm từ',el('input',{type:'number',min:.01,max:.95,step:.05,value:run.conf,'aria-label':'Điểm tối thiểu',onchange:e=>{run.conf=Math.min(.95,Math.max(.01,+e.target.value||.25));renderModels()}}),
+      'Cỡ ảnh đưa vào model',el('select',{'aria-label':'Cỡ ảnh',onchange:e=>run.imgsz=+e.target.value},[640,960,1280].map(n=>el('option',{value:n,selected:n===run.imgsz},n))),
+      el('span',{className:'dim'},'Cỡ lớn bắt xe xa tốt hơn nhưng chậm hơn.')):null,
+    S.models.map(m=>{const n=Object.keys(m.mapping).length,few=Object.keys(m.classes).length<=12;
+      const row=([i,name])=>el('label',{},el('span',{},name),el('select',{onchange:act(async e=>{const map={...m.mapping};if(e.target.value==='')delete map[i];else map[i]=+e.target.value;await api('POST','/api/models/'+encodeURIComponent(m.name),{mapping:map});await refresh()})},
+        el('option',{value:'',selected:!(i in m.mapping)},'Bỏ qua'),LABELS.map(c=>el('option',{value:c,selected:m.mapping[i]===c},CLS[c][0]))));
+      return el('div',{className:'card model'},el('div',{className:'row'},el('strong',{},m.name),el('span',{className:'dim'},`${(m.bytes/1e6).toFixed(0)} MB, ${Object.keys(m.classes).length} lớp${m.used?`, đã vẽ ${m.used} ảnh`:''}`),el('span',{className:'grow'}),
+          el('button',{onclick:act(async()=>{if(!confirm(`Xoá model ${m.name} khỏi app? Nhãn đã vẽ vẫn giữ.`))return;await api('DELETE','/api/models/'+encodeURIComponent(m.name),{});await refresh()})},'Xoá')),
+        el('div',{style:n?'':'color:var(--lv)'},n?Object.entries(m.mapping).map(([i,c])=>`${m.classes[i]} → ${CLS[c][0]}`).join(', '):'Chưa ghép lớp nào. Hãy chọn ở dưới, nếu không model không dùng được.'),
+        el('details',{open:!n||few&&n<Object.keys(m.classes).length},el('summary',{},'Sửa cách ghép lớp'),el('div',{id:'maps'},Object.entries(m.classes).map(row))))})));
+}
+
+/* ---------- editor ---------- */
+const cv=$('#cv'),cx=cv.getContext('2d');
+let E={queue:[],i:0,f:null,img:null,boxes:[],sel:-1,cls:0,hide:false,bright:100,contrast:100,undo:[],dirty:false}, V={s:1,x:0,y:0}, drag=null, space=false, mouse=null;
+async function edit(id){E.queue=filtered().map(f=>f.id);if(!E.queue.includes(id))E.queue=[id];E.i=E.queue.indexOf(id);E.f=null;await show('edit')}
+const frame=id=>S.frames.find(f=>f.id===id);
+function openEditor(){
+  if(!E.queue.length||!E.queue.some(frame)){E.queue=filtered().map(f=>f.id);E.i=Math.max(0,E.queue.findIndex(i=>frame(i).status==='todo'))}
+  while(E.i<E.queue.length&&!frame(E.queue[E.i]))E.i++;
+  const f=frame(E.queue[E.i]);
+  if(!f){E.f=null;E.img=null;draw();fill($('#side'),el('p',{className:'dim'},'Chưa có ảnh để sửa. Hãy cắt ảnh hoặc đổi bộ lọc.'));return}
+  if(E.f===f){draw();renderSide();return}
+  E.f=f;E.boxes=f.boxes.map(b=>({...b}));E.sel=-1;E.undo=[];E.dirty=false;drag=null;
+  const img=new Image();E.img=null;draw();renderSide();
+  img.onload=()=>{if(E.f===f){E.img=img;fit();draw()}};img.onerror=()=>toast('Không mở được ảnh '+f.id,true);img.src='/image/'+f.id;
+  const nx=E.queue[E.i+1];if(nx)new Image().src='/image/'+nx;
+}
+/* saves run one after another, so a slow save can never overwrite a newer one */
+let saving=Promise.resolve(),saveT;
+function save(extra){
+  clearTimeout(saveT);const f=E.f;if(!f)return saving;
+  const d={...extra};if(E.dirty){d.boxes=E.boxes.map(b=>({...b}));}
+  if(!Object.keys(d).length)return saving;
+  E.dirty=false;
+  const p=saving.catch(()=>{}).then(()=>api('POST','/api/frames',{ids:[f.id],set:d.boxes?{...d,boxes:d.boxes.map(({h,...b})=>b)}:d})).then(()=>{Object.assign(f,d);if(E.f===f)renderSide()},
+    e=>{if(E.f===f&&d.boxes)E.dirty=true;throw e});
+  saving=p;return p;
+}
+const flush=()=>E.dirty?save():saving;
+function touched(){E.dirty=true;clearTimeout(saveT);saveT=setTimeout(act(save),250);draw();renderSide()}
+/* b.h: earlier states of this one box, newest last; only in the app window, never saved */
+const past=(b,old=b)=>{const {h,...o}=old;b.h=[...(b.h||[]),o].slice(-50)};
+function undoBox(i){const b=E.boxes[i];if(!b||!b.h||!b.h.length)return;snap();E.boxes[i]={...b.h.at(-1),h:b.h.slice(0,-1)};E.sel=i;touched()}
+const snap=()=>{E.undo.push(JSON.stringify(E.boxes));if(E.undo.length>100)E.undo.shift()};
+async function go(d){await flush();const n=E.i+d;if(n<0||n>=E.queue.length){toast(d>0?'Hết danh sách':'Đây là ảnh đầu tiên');return}E.i=n;openEditor()}
+async function mark(status){
+  if(status==='done'&&!E.f.weather){toast('Hãy ghi thời tiết trước khi duyệt (phím Q W E R)',true);return}
+  await save({status});if(E.i<E.queue.length-1)await go(1);else{toast('Đã xong ảnh cuối trong danh sách')}}
+function fit(){const r=$('#stage').getBoundingClientRect(),i=E.img;if(!i)return;V.s=Math.min(r.width/i.width,r.height/i.height);V.x=(r.width-i.width*V.s)/2;V.y=(r.height-i.height*V.s)/2}
+const HS=[[0,0],[.5,0],[1,0],[1,.5],[1,1],[.5,1],[0,1],[0,.5]];
+function draw(){
+  const r=$('#stage').getBoundingClientRect(),q=devicePixelRatio||1;
+  if(cv.width!==Math.round(r.width*q)||cv.height!==Math.round(r.height*q)){cv.width=Math.round(r.width*q);cv.height=Math.round(r.height*q)}
+  cx.setTransform(q,0,0,q,0,0);cx.clearRect(0,0,r.width,r.height);if(!E.img)return;
+  cx.save();cx.filter=`brightness(${E.bright}%) contrast(${E.contrast}%)`;cx.imageSmoothingEnabled=V.s<3;cx.drawImage(E.img,V.x,V.y,E.img.width*V.s,E.img.height*V.s);cx.restore();
+  if(!E.hide)E.boxes.forEach((b,i)=>box(b,i===E.sel));
+  if(drag&&drag.kind==='new')box({...norm(drag),cls:E.cls},false);
+  else if(mouse&&!drag&&!space){cx.strokeStyle='#ffffff55';cx.setLineDash([]);cx.lineWidth=1;cx.beginPath();cx.moveTo(mouse[0],0);cx.lineTo(mouse[0],r.height);cx.moveTo(0,mouse[1]);cx.lineTo(r.width,mouse[1]);cx.stroke()}
+}
+function box(b,on){
+  const x=b.x1*V.s+V.x,y=b.y1*V.s+V.y,w=(b.x2-b.x1)*V.s,h=(b.y2-b.y1)*V.s,c=CLS[b.cls][1];
+  cx.lineWidth=on?3:2;cx.strokeStyle=c;cx.setLineDash(b.difficult||b.cls<0?[7,5]:[]);cx.strokeRect(x,y,w,h);cx.setLineDash([]);
+  if(b.cls<0||on){cx.globalAlpha=b.cls<0?.22:.12;cx.fillStyle=c;cx.fillRect(x,y,w,h);cx.globalAlpha=1}
+  if(on){for(const [u,v] of HS){cx.fillStyle='#fff';cx.fillRect(x+u*w-4,y+v*h-4,8,8)}}
+}
+const norm=d=>({x1:Math.min(d.a[0],d.b[0]),y1:Math.min(d.a[1],d.b[1]),x2:Math.max(d.a[0],d.b[0]),y2:Math.max(d.a[1],d.b[1])});
+const pos=e=>{const r=cv.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
+const toImg=p=>[Math.min(E.img.width,Math.max(0,(p[0]-V.x)/V.s)),Math.min(E.img.height,Math.max(0,(p[1]-V.y)/V.s))];
+function handleAt(p){const b=E.boxes[E.sel];if(!b||E.hide)return -1;return HS.findIndex(([u,v])=>Math.abs((b.x1+u*(b.x2-b.x1))*V.s+V.x-p[0])<8&&Math.abs((b.y1+v*(b.y2-b.y1))*V.s+V.y-p[1])<8)}
+function hit(p){if(E.hide)return -1;const [x,y]=toImg(p),pad=3/V.s;let best=-1,ba=Infinity;
+  E.boxes.forEach((b,i)=>{if(x>=b.x1-pad&&x<=b.x2+pad&&y>=b.y1-pad&&y<=b.y2+pad){const a=(b.x2-b.x1)*(b.y2-b.y1)*(b.cls<0?1e6:1);if(a<ba){ba=a;best=i}}});return best}
+cv.addEventListener('pointerdown',e=>{
+  if(!E.img)return;document.activeElement.blur();cv.setPointerCapture(e.pointerId);const p=pos(e);
+  if(space||e.button===1||e.button===2){drag={kind:'pan',p,x:V.x,y:V.y};return}
+  if(e.button)return;
+  const h=handleAt(p);
+  if(h>=0&&!e.shiftKey){drag={kind:'size',h,before:JSON.stringify(E.boxes)};return}
+  const i=e.shiftKey?-1:hit(p);
+  if(i>=0){E.sel=i;const b=E.boxes[i];drag={kind:'move',start:toImg(p),o:{...b},before:JSON.stringify(E.boxes)};draw();renderSide();return}
+  E.sel=-1;drag={kind:'new',a:toImg(p),b:toImg(p)};draw();renderSide();
+});
+cv.addEventListener('pointermove',e=>{
+  const p=mouse=pos(e);if(!E.img)return;
+  if(!drag){const h=handleAt(p);cv.style.cursor=space?'grab':h>=0?['nwse','ns','nesw','ew'][h%4]+'-resize':(!e.shiftKey&&hit(p)>=0)?'move':'crosshair';draw();return}
+  if(drag.kind==='pan'){V.x=drag.x+p[0]-drag.p[0];V.y=drag.y+p[1]-drag.p[1]}
+  else if(drag.kind==='new')drag.b=toImg(p);
+  else{const q=toImg(p),b=E.boxes[E.sel];
+    if(drag.kind==='size'){const [u,v]=HS[drag.h];if(u===0)b.x1=q[0];if(u===1)b.x2=q[0];if(v===0)b.y1=q[1];if(v===1)b.y2=q[1]}
+    else{const o=drag.o,W=E.img.width,H=E.img.height,dx=Math.min(W-o.x2,Math.max(-o.x1,q[0]-drag.start[0])),dy=Math.min(H-o.y2,Math.max(-o.y1,q[1]-drag.start[1]));
+      b.x1=o.x1+dx;b.x2=o.x2+dx;b.y1=o.y1+dy;b.y2=o.y2+dy}}
+  draw();
+});
+function endDrag(){
+  const d=drag;drag=null;if(!d)return;
+  if(d.kind==='new'){const n=norm(d);if((n.x2-n.x1)*V.s>=4&&(n.y2-n.y1)*V.s>=4&&n.x2-n.x1>=2&&n.y2-n.y1>=2){snap();E.boxes.push({...n,cls:E.cls,difficult:false,src:'human'});E.sel=E.boxes.length-1;E.hide=false;touched()}}
+  else if(d.before&&JSON.stringify(E.boxes)!==d.before){const b=E.boxes[E.sel];Object.assign(b,norm({a:[b.x1,b.y1],b:[b.x2,b.y2]}));
+    if(b.x2-b.x1<2||b.y2-b.y1<2)E.boxes=JSON.parse(d.before);else{past(b,JSON.parse(d.before)[E.sel]);b.src='human';delete b.score;E.undo.push(d.before);touched()}}
+  draw();
+}
+cv.addEventListener('pointerup',endDrag);cv.addEventListener('pointercancel',endDrag);
+cv.addEventListener('pointerleave',()=>{mouse=null;draw()});cv.addEventListener('contextmenu',e=>e.preventDefault());
+cv.addEventListener('wheel',e=>{e.preventDefault();if(!E.img)return;const p=pos(e),k=Math.exp(-e.deltaY*(e.ctrlKey?.01:.0015)*(e.deltaMode?20:1)),s=Math.min(30,Math.max(.05,V.s*k)),f=s/V.s;V.x=p[0]-(p[0]-V.x)*f;V.y=p[1]-(p[1]-V.y)*f;V.s=s;draw()},{passive:false});
+new ResizeObserver(()=>{if(tab==='edit'){fit();draw()}}).observe($('#stage'));
+function setCls(c){E.cls=c;const b=E.boxes[E.sel];if(b&&b.cls!==c){snap();past(b);b.cls=c;b.src='human';delete b.score;if(c<0)b.difficult=false;touched()}else renderSide()}
+function del(){if(E.sel<0)return;snap();E.boxes.splice(E.sel,1);E.sel=-1;touched()}
+function difficult(){const b=E.boxes[E.sel];if(!b)return toast('Chọn một box trước');if(b.cls<0)return;snap();past(b);b.difficult=!b.difficult;b.src='human';delete b.score;touched()}
+function undo(){if(!E.undo.length)return toast('Không còn gì để hoàn tác');E.boxes=JSON.parse(E.undo.pop());E.sel=-1;touched()}
+function renderSide(){
+  const f=E.f;if(!f)return;const v=S.videos.find(x=>x.id===f.video_id)||{};
+  const tag=(k,keys)=>el('div',{className:'row'},Object.entries(VI[k]).map(([x,l],i)=>el('button',{className:f[k]===x?'on':'',onclick:act(()=>save({[k]:x}))},l,keys?el('kbd',{style:'margin-left:5px'},keys[i]):null)));
+  const range=(k,l)=>{const num=el('span',{}),back=el('button',{id:'back-'+k,title:'Đưa về mức gốc 100%',onclick:()=>{E[k]=sl.value=100;show()}},'Hoàn tác'),
+    sl=el('input',{type:'range',min:50,max:300,value:E[k],style:'flex:1;min-width:0','aria-label':l,oninput:()=>{E[k]=+sl.value;show()}}),show=()=>{num.textContent=E[k]+'%';back.disabled=E[k]===100;draw()};
+    show();return el('div',{style:'margin-bottom:6px'},el('div',{className:'row dim',style:'font-size:12px'},l,num),el('div',{className:'row',style:'flex-wrap:nowrap'},sl,back))};
+  const K=(k,t)=>el('div',{},el('kbd',{},k),' ',t);
+  fill($('#side'),
+    el('button',{style:'margin-bottom:8px',onclick:act(()=>show('label'))},'Về danh sách ảnh'),
+    el('div',{className:'row'},el('button',{onclick:act(()=>go(-1)),'aria-label':'Ảnh trước'},'←'),el('span',{},`${E.i+1}/${E.queue.length}`),el('button',{onclick:act(()=>go(1)),'aria-label':'Ảnh sau'},'→'),
+      el('span',{className:'grow'}),el('span',{className:'st-'+f.status},VI.status[f.status]),E.dirty?el('span',{className:'dim'},'đang lưu'):null),
+    el('div',{className:'dim',style:'overflow-wrap:anywhere;margin-top:6px'},`${v.title||f.video_id} · ${f.name||clock(f.t)}`),
+    el('div',{className:'row',style:'margin-top:10px'},el('button',{className:'main',onclick:act(()=>mark('done'))},'Duyệt nhãn xong'),el('button',{onclick:act(()=>mark('rejected'))},'Bỏ ảnh')),
+    el('h3',{},'Lớp cho box mới và box đang chọn'),
+    el('div',{className:'row'},KEYS.map((c,i)=>el('button',{className:(E.boxes[E.sel]?E.boxes[E.sel].cls:E.cls)===c?'on':'',onclick:()=>setCls(c)},el('span',{className:'dot',style:`display:inline-block;margin-right:6px;background:${CLS[c][1]}`}),CLS[c][0],el('kbd',{style:'margin-left:5px'},i+1)))),
+    el('h3',{},`Box (${E.boxes.length})`),
+    ...E.boxes.map((b,i)=>el('div',{style:'display:flex;gap:4px;align-items:start'},el('button',{className:'box'+(i===E.sel?' on':''),onclick:()=>{E.sel=i;draw();renderSide()}},el('span',{className:'dot',style:'background:'+CLS[b.cls][1]}),CLS[b.cls][0],
+      el('span',{className:'grow'}),b.difficult?el('span',{className:'dim'},'khó'):null,b.src==='model'?el('span',{className:'dim'},'model '+(b.score??'')):null),
+      b.h&&b.h.length?el('button',{className:'bk',title:'Lùi box này một bước, các box khác giữ nguyên',onclick:()=>undoBox(i)},'Hoàn tác'):null)),
+    el('div',{className:'row',style:'margin-top:6px'},el('button',{disabled:E.sel<0,onclick:difficult},'Khó'),el('button',{disabled:E.sel<0,onclick:del},'Xoá box'),el('button',{disabled:!E.undo.length,onclick:undo},'Hoàn tác lần sửa cuối')),
+    el('h3',{},'Thời tiết'),tag('weather','QWER'),el('h3',{},'Thời điểm'),tag('timeofday'),
+    el('h3',{},'Chỉnh cho dễ nhìn (không đổi ảnh gốc)'),range('bright','Độ sáng'),range('contrast','Tương phản'),
+    el('details',{style:'margin-top:12px'},el('summary',{},'Phím tắt'),K('← →','ảnh trước, ảnh sau'),K('Enter','duyệt nhãn xong, sang ảnh sau'),K('X','bỏ ảnh'),K('1 đến 5','đổi lớp'),K('K','đánh dấu box khó'),
+      K('Delete','xoá box'),K('Tab','chọn box kế tiếp'),K('Shift + kéo','vẽ box đè lên box khác'),K('H','ẩn hoặc hiện box'),K('Cuộn','phóng to, thu nhỏ'),K('Space + kéo','di chuyển ảnh'),K('0','vừa khung'),K('Ctrl/⌘ Z','hoàn tác')));
+}
+addEventListener('keydown',e=>{
+  if(tab==='video'&&e.code==='KeyM'&&!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!/INPUT|SELECT/.test(e.target.tagName)&&(video()||{}).exists){e.preventDefault();act(addMark)();return}
+  if(tab!=='edit'||!E.f||(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)&&e.target.type!=='range'))return;
+  if((e.ctrlKey||e.metaKey)&&e.code==='KeyZ'){e.preventDefault();if(!e.repeat||E.undo.length)undo();return}
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  const w=Object.keys(VI.weather);
+  /* e.code: same physical keys even while a Vietnamese input method is on */
+  const m={ArrowLeft:()=>go(-1),ArrowRight:()=>go(1),Enter:()=>mark('done'),KeyX:()=>mark('rejected'),...Object.fromEntries(KEYS.map((c,i)=>['Digit'+(i+1),()=>setCls(c)])),
+    KeyK:difficult,Delete:del,Backspace:del,KeyH:()=>{E.hide=!E.hide;draw()},Digit0:()=>{fit();draw()},Escape:()=>{E.sel=-1;drag=null;draw();renderSide()},
+    Tab:()=>{if(E.boxes.length){E.sel=(E.sel+(e.shiftKey?-1:1)+E.boxes.length)%E.boxes.length;draw();renderSide()}},Space:()=>{space=true;cv.style.cursor='grab'},
+    KeyQ:()=>save({weather:w[0]}),KeyW:()=>save({weather:w[1]}),KeyE:()=>save({weather:w[2]}),KeyR:()=>save({weather:w[3]})}[e.code];
+  if(!m)return;e.preventDefault();if(e.repeat&&!e.code.startsWith('Arrow'))return;if(drag&&e.code!=='Escape')return;act(m)();
+});
+addEventListener('keyup',e=>{if(e.code==='Space')space=false});
+addEventListener('beforeunload',e=>{if(E.dirty){act(save)();e.preventDefault()}});
+
+/* ---------- stats + export ---------- */
+let R={list:[],name:null,rows:[],split:'',weather:'',page:0};
+async function renderOut(){
+  const done=S.frames.filter(f=>f.status==='done'),W=Object.keys(VI.weather);
+  const table=(title,rows,test)=>el('div',{},el('div',{className:'dim',style:'margin:10px 0 4px'},title),el('table',{},
+    el('tr',{},el('th',{},''),W.map(w=>el('th',{},VI.weather[w])),el('th',{},'Tổng')),
+    rows.map(([k,l])=>{const L=done.filter(f=>test(f,k));return el('tr',{},el('td',{},l),W.map(w=>el('td',{},L.filter(f=>f.weather===w).length||'')),el('td',{},L.length))})));
+  const cnt=c=>done.reduce((a,f)=>a+f.boxes.filter(b=>b.cls===c).length,0);
+  const nosplit=done.filter(f=>!f.split).length,noweather=done.filter(f=>!f.weather).length,novid=S.videos.filter(v=>v.n&&!v.channel).length;
+  const warn=t=>el('p',{style:'color:var(--lv);margin:6px 0'},t);
+  const ign=el('select',{'aria-label':'Vùng bỏ qua'},[['mask','Tô xám vùng bỏ qua'],['drop','Bỏ cả ảnh có vùng bỏ qua'],['keep','Giữ nguyên ảnh']].map(([k,v])=>el('option',{value:k},v)));
+  R.list=await api('GET','/api/results');if(tab!=='out')return;
+  fill($('#sec-out'),
+    el('div',{className:'card'},el('strong',{},'Tiến độ gán nhãn'),
+      el('p',{},`${S.frames.length} ảnh: ${S.frames.filter(f=>f.status==='cut').length} chờ duyệt ảnh, ${S.frames.filter(f=>f.status==='todo').length} chờ duyệt nhãn, ${done.length} đã duyệt nhãn, ${S.frames.filter(f=>f.status==='rejected').length} đã bỏ. Trong ảnh đã duyệt có ${KEYS.map(c=>cnt(c)+' '+(c<0?'vùng bỏ qua':CLS[c][0])).join(', ')}.`),
+      el('div',{className:'row',style:'gap:28px;align-items:start'},table('Đã duyệt theo tập',[...Object.keys(VI.split).map(s=>[s,s]),['','Chưa chọn tập']],(f,k)=>f.split===k),
+        table('Đã duyệt theo thời điểm',[...Object.entries(VI.timeofday),['','Chưa ghi']],(f,k)=>f.timeofday===k))),
+    el('div',{className:'card'},el('strong',{},'Lưu kết quả mới'),
+      el('p',{className:'dim'},'Gồm mọi ảnh đã duyệt nhãn, đã ghi thời tiết và có video đã chọn tập. Mỗi lần lưu tạo một thư mục riêng, bản cũ vẫn còn.'),
+      nosplit?warn(`${nosplit} ảnh đã duyệt sẽ không có trong kết quả vì video chưa chọn tập train, val hoặc test (chọn ở bước 1).`):null,
+      noweather?warn(`${noweather} ảnh đã duyệt chưa ghi thời tiết nên cũng không có trong kết quả.`):null,
+      done.some(outdated)?el('div',{},warn(`${done.filter(outdated).length} ảnh được duyệt từ trước khi có nhãn đèn và biển báo. Nếu xuất luôn, model sẽ học đèn và biển báo trong các ảnh đó là nền.`),
+        el('button',{id:'redo',style:'margin-bottom:8px',onclick:act(async()=>{const ids=done.filter(outdated).map(f=>f.id);await api('POST','/api/frames',{ids,set:{status:'todo'}});await show('label',{box:'old'});toast(`Đã đưa ${ids.length} ảnh về chưa duyệt, box xe vẫn giữ nguyên`)})},'Đưa về chưa duyệt để bổ sung')):null,
+      novid?warn(`${novid} video chưa ghi tên kênh, nên app chưa kiểm tra được chuyện trùng kênh giữa train và test.`):null,
+      el('div',{className:'row'},ign,el('button',{className:'main',id:'export',disabled:!done.length,onclick:act(async()=>{await api('POST','/api/export',{ignore:ign.value});poll()})},'Lưu kết quả'),
+        el('button',{onclick:act(()=>api('POST','/api/open',{what:'results'}))},'Mở thư mục kết quả')),
+      el('p',{className:'dim',style:'overflow-wrap:anywhere;margin-bottom:0'},'Nằm ở: '+S.workspace+' → results')),
+    el('div',{id:'viewer'}));
+  if(R.list.length)await openResult(R.list.some(r=>r.name===R.name)?R.name:R.list[0].name);
+  else fill($('#viewer'),el('p',{className:'dim'},'Chưa lưu kết quả nào.'));
+}
+const nice=n=>n.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/,'$3/$2/$1 $4:$5:$6');
+async function openResult(name){const rows=await api('GET','/api/results/'+name);R={...R,name,rows,split:'',weather:'',page:0};renderResult()}
+const rboxes=r=>[...r.boxes.map((b,i)=>({x1:b[0],y1:b[1],x2:b[2],y2:b[3],cls:r.labels[i],difficult:r.difficult[i]})),...r.ignore_boxes.map(b=>({x1:b[0],y1:b[1],x2:b[2],y2:b[3],cls:-1}))];
+const rimg=r=>`/result/${R.name}/${r.image_path}`;
+function renderResult(){
+  const v=$('#viewer');if(!v)return;const L=R.rows.filter(r=>(!R.split||r.split===R.split)&&(!R.weather||r.weather===R.weather)),P=Math.ceil(L.length/PER);
+  const go=k=>x=>{R[k]=x;R.page=0;renderResult()},turn=d=>()=>{R.page+=d;renderResult();v.scrollIntoView()};
+  fill(v,el('div',{className:'row'},el('strong',{},'Xem kết quả đã lưu'),
+      el('select',{id:'rpick','aria-label':'Kết quả',onchange:act(e=>openResult(e.target.value))},R.list.map(r=>el('option',{value:r.name,selected:r.name===R.name},`${nice(r.name)} (${r.images} ảnh)`))),
+      pick('split',R.split,go('split'),'Mọi tập'),pick('weather',R.weather,go('weather'),'Mọi thời tiết'),el('span',{className:'dim'},`${L.length} ảnh, ${L.reduce((a,r)=>a+r.labels.length,0)} box`),
+      el('span',{className:'grow'}),el('button',{onclick:act(()=>api('POST','/api/open',{result:R.name}))},'Mở thư mục này'),
+      el('button',{onclick:act(async()=>{if(!confirm('Xoá bản kết quả này? Ảnh và nhãn đang làm trong app không bị ảnh hưởng.'))return;await api('DELETE','/api/results/'+R.name,{});R.name=null;await refresh()})},'Xoá bản này')),
+    el('div',{style:'display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin-top:12px'},L.slice(R.page*PER,R.page*PER+PER).map((r,i)=>
+      el('div',{className:'th rs',onclick:()=>light(L,R.page*PER+i)},el('div',{className:'im'},el('img',{loading:'lazy',src:rimg(r),alt:r.sample_id}),overlay(r.width,r.height,rboxes(r))),
+        el('div',{className:'cap'},el('span',{},r.split),el('span',{className:'dim'},info(r)),el('span',{},r.labels.length+' box'))))),
+    P>1?el('div',{className:'row',style:'margin:14px 0'},el('button',{disabled:!R.page,onclick:turn(-1)},'Trang trước'),`${R.page+1}/${P}`,el('button',{disabled:R.page>=P-1,onclick:turn(1)},'Trang sau')):null);
+}
+let LB=null;
+function light(L,i){LB={L,i};const r=L[i],b=$('#light');b.hidden=false;
+  fill(b,el('div',{className:'im'},el('img',{src:rimg(r),alt:r.sample_id}),overlay(r.width,r.height,rboxes(r))),
+    el('div',{className:'row'},el('button',{disabled:!i,onclick:()=>light(L,i-1)},'←'),`${i+1}/${L.length} · ${r.sample_id} · ${r.split} · ${VI.weather[r.weather]}`,el('button',{disabled:i>=L.length-1,onclick:()=>light(L,i+1)},'→'),el('button',{onclick:unlight},'Đóng')))}
+function unlight(){LB=null;$('#light').hidden=true}
+$('#light').onclick=e=>{if(e.target.id==='light')PV?act(closePick)():unlight()};
+addEventListener('keydown',e=>{if(!LB)return;const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(e.key==='Escape')unlight();else if(d&&LB.L[LB.i+d])light(LB.L,LB.i+d);else return;e.preventDefault()});
+act(()=>show('video'))();poll();
+</script>
+</body>
+</html>

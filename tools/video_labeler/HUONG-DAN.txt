@@ -1,0 +1,25 @@
+WEATHER LABELER
+
+MO APP
+  Windows: mo WeatherLabeler.exe. Neu hien "Windows protected your PC", bam More info > Run anyway.
+  Mac (chip Apple M1 tro len): lan dau can mo Terminal, go dong duoi (co dau cach o cuoi),
+  keo ca thu muc WeatherLabeler vao cua so Terminal roi bam Enter:
+      xattr -dr com.apple.quarantine 
+  Neu bao "Not enough arguments" la chua keo thu muc vao truoc khi bam Enter.
+  Sau do mo WeatherLabeler nhu app binh thuong.
+  Ly do: app chua co chu ky tra phi cua Apple va Microsoft.
+
+DU LIEU
+  Moi thu nam trong thu muc WeatherLabeler-data ngay canh app:
+    results   ket qua da luu (anh, nhan YOLO, manifest)
+    models    cac model da them
+    labels.db nhan dang lam, dung xoa
+  Cap nhat app: giu lai WeatherLabeler-data, chi thay cac file con lai.
+
+CACH DUNG
+  1. Them va cat: chon video roi cat anh, hoac keo anh co san vao cua so app.
+     Ghi ten kenh, chon tap train/val/test.
+  2. Duyet anh: giu anh dung duoc, bo anh hong.
+  3. Chay model: them file .pt hoac tai model mau, chon anh da giu roi chay (tuy chon).
+  4. Duyet nhan: bam "Duyet lan luot" de sua box va duyet.
+  5. Ket qua: luu ket qua va xem lai ngay trong app.
